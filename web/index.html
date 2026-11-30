@@ -147,8 +147,8 @@
     .face-compare-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: white; }
     .face-compare-title { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; font-size: .82rem; font-weight: 800; }
     .face-compare-title span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; background: var(--mint); color: var(--green-dark); font-size: .72rem; }
-    .face-reference { position: relative; display: grid; place-items: center; min-height: 205px; height: 290px; overflow: hidden; border-radius: 9px; background: #edf3f1; }
-    .face-reference img { display: block; width: 100%; height: 100%; max-height: 305px; object-fit: contain; }
+    .face-reference { position: relative; display: flex; align-items: center; justify-content: center; min-height: 205px; height: 290px; overflow: hidden; border-radius: 9px; background: #edf3f1; }
+    .face-reference img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: 100%; max-height: 100%; object-fit: contain; }
     .face-reference img[hidden] { display: none; }
     .face-reference-fallback { padding: 16px; color: var(--muted); font-size: .78rem; text-align: center; }
     .face-reference-fallback[hidden] { display: none; }
@@ -271,7 +271,7 @@
       .face-dialog .verification-step { padding: 7px 9px; }
       .face-dialog .face-compare { grid-template-columns: 1fr; gap: 10px; }
       .face-dialog .face-compare-card:last-child { order: -1; }
-      .face-dialog .face-reference { height: min(36vh, 280px); min-height: 220px; }
+      .face-dialog .face-reference { height: clamp(240px, 40vh, 340px); min-height: 220px; }
       .face-dialog .face-reference img { object-fit: contain; }
       .face-dialog .face-compare-card .camera-preview { height: auto; aspect-ratio: 4 / 3; }
     }
@@ -1189,7 +1189,7 @@
         // The camera may need a moment to produce its first frame.
       } finally {
         cameraFrameBusy = false;
-        if (cameraActive || faceCameraActive) setTimeout(refreshCameraFrame, 200);
+        if (cameraActive || faceCameraActive) setTimeout(refreshCameraFrame, 45);
       }
     }
 

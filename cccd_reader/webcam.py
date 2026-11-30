@@ -213,6 +213,8 @@ class WebcamManager:
                 command = [
                     self._picamera2_python(),
                     os.path.join(os.path.dirname(__file__), "picamera2_stream.py"),
+                    "--mode",
+                    "mrz" if recognize_mrz else "face",
                 ]
                 profiles = (("Picamera2", command),)
             else:

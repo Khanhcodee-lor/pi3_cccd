@@ -73,16 +73,28 @@ def _decode_image(cv2, content: bytes, source: str):
 
 
 def _embedding(cv2, detector, recognizer, image, source: str):
-    detector.setInputSize((image.shape[1], image.shape[0]))
-    _result, faces = detector.detect(image)
-    if faces is None or len(faces) == 0:
-        raise RuntimeError(f"Không tìm thấy khuôn mặt trong {source}.")
-    if len(faces) != 1:
-        raise RuntimeError(f"Cần đúng một khuôn mặt trong {source}.")
-    face = faces[0]
-    aligned = recognizer.alignCrop(image, face)
-    landmarks = _face_landmarks(image, face)
-    return recognizer.feature(aligned), landmarks
+    height, width = image.shape[:2]
+    max_dim = max(width, height)
+    scale = 800.0 / max_dim if max_dim > 800 else 1.0
+    detect_image = (
+        cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else image
+    )
+    with _MODEL_LOCK:
+        detector.setInputSize((detect_image.shape[1], detect_image.shape[0]))
+        _result, faces = detector.detect(detect_image)
+        if faces is None or len(faces) == 0:
+            raise RuntimeError(f"Không tìm thấy khuôn mặt trong {source}.")
+        if len(faces) != 1:
+            raise RuntimeError(f"Cần đúng một khuôn mặt trong {source}.")
+        face = faces[0].copy()
+        if scale < 1.0:
+            inv = 1.0 / scale
+            face[:14] *= inv
+        aligned = recognizer.alignCrop(image, face)
+        landmarks = _face_landmarks(image, face)
+        return recognizer.feature(aligned), landmarks
 
 
 def _face_landmarks(image, face) -> dict[str, object]:

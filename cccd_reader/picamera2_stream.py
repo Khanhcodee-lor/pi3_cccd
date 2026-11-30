@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import os
 import signal
 import sys
@@ -16,7 +17,30 @@ def _request_stop(_signum, _frame) -> None:
     _STOP.set()
 
 
+def _apply_camera_controls(camera) -> None:
+    available = getattr(camera, "camera_controls", {}) or {}
+    desired = {
+        "AeEnable": True,
+        "AwbEnable": True,
+        "ExposureValue": 1.0,
+        "Brightness": 0.05,
+        "Contrast": 1.15,
+        "Sharpness": 1.3,
+        "FrameDurationLimits": (25000, 50000),
+    }
+    controls = {key: value for key, value in desired.items() if key in available}
+    if controls:
+        try:
+            camera.set_controls(controls)
+        except Exception as exc:
+            print(f"Không áp dụng được cấu hình sáng camera: {exc}", file=sys.stderr, flush=True)
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Stream Picamera2 MJPEG frames to stdout")
+    parser.add_argument("--mode", choices=("mrz", "face"), default="mrz")
+    args = parser.parse_args()
+
     # Keep stdout exclusively for the JPEG byte stream. Picamera2 diagnostics
     # and any library prints must not corrupt the frames sent to the parent.
     jpeg_stream = sys.stdout.buffer
@@ -33,14 +57,23 @@ def main() -> int:
 
         tuning_noir = "/usr/share/libcamera/ipa/rpi/vc4/imx219_noir.json"
         camera = Picamera2(tuning=tuning_noir) if os.path.isfile(tuning_noir) else Picamera2()
+
+        if args.mode == "face":
+            # 800x600 giữ góc rộng 1640x1232 của cảm biến, giảm ~6 lần dung lượng mỗi frame
+            # để stream mượt trên Wi-Fi và tăng tốc nhận diện khuôn mặt trên Pi 3.
+            stream_size = (800, 600)
+            jpeg_quality = 82
+        else:
+            stream_size = (1640, 1232)
+            jpeg_quality = 88
+
         configuration = camera.create_video_configuration(
-            # Keep the Camera Module v2's native 4:3 framing and enough pixels
-            # for the small MRZ characters at normal card-reading distance.
-            main={"size": (1640, 1232), "format": "RGB888"}
+            main={"size": stream_size, "format": "RGB888"}
         )
         camera.configure(configuration)
-        camera.start_recording(JpegEncoder(q=90), FileOutput(jpeg_stream))
+        camera.start_recording(JpegEncoder(q=jpeg_quality), FileOutput(jpeg_stream))
         recording = True
+        _apply_camera_controls(camera)
 
         while not _STOP.wait(0.5):
             pass
