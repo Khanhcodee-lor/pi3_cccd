@@ -1038,19 +1038,69 @@
       await startNfcScan(mrzReady ? (mrzKeyDraft || keyInput.value) : null);
     });
 
+    async function preparePhotoForOcr(file) {
+      if (!file || file.size <= 350 * 1024) return file;
+      const maxEdge = 1600;
+      try {
+        let source;
+        let width;
+        let height;
+        let cleanup = () => {};
+        if (typeof createImageBitmap === 'function') {
+          const bitmap = await createImageBitmap(file);
+          source = bitmap;
+          width = bitmap.width;
+          height = bitmap.height;
+          cleanup = () => { if (typeof bitmap.close === 'function') bitmap.close(); };
+        } else {
+          const url = URL.createObjectURL(file);
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = url;
+          });
+          source = img;
+          width = img.naturalWidth || img.width;
+          height = img.naturalHeight || img.height;
+          cleanup = () => URL.revokeObjectURL(url);
+        }
+        try {
+          const longest = Math.max(width, height);
+          if (!longest) return file;
+          const scale = longest > maxEdge ? maxEdge / longest : 1;
+          const targetW = Math.max(1, Math.round(width * scale));
+          const targetH = Math.max(1, Math.round(height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return file;
+          ctx.drawImage(source, 0, 0, targetW, targetH);
+          const resized = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+          return resized && resized.size > 0 ? resized : file;
+        } finally {
+          cleanup();
+        }
+      } catch (_) {
+        return file;
+      }
+    }
+
     photoButton.addEventListener('click', () => photoInput.click());
     photoInput.addEventListener('change', async () => {
       const image = photoInput.files && photoInput.files[0];
       if (!image) return;
       const registeringNewCard = enrollmentPending;
       photoButton.disabled = true;
-      setStatus({ status: 'authenticating', message: 'Đang nhận dạng MRZ từ ảnh…' });
+      setStatus({ status: 'authenticating', message: 'Đang nén ảnh và nhận dạng MRZ…' });
       try {
+        const preparedImage = await preparePhotoForOcr(image);
         const response = await fetch('/api/mrz-ocr', {
           method: 'POST',
-          headers: { 'Content-Type': image.type || 'application/octet-stream' },
+          headers: { 'Content-Type': preparedImage.type || image.type || 'application/octet-stream' },
           cache: 'no-store',
-          body: image
+          body: preparedImage
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || 'Không đọc được MRZ từ ảnh.');

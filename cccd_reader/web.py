@@ -566,6 +566,13 @@ def _preload_face_models() -> None:
         print("Model nhận diện khuôn mặt đã sẵn sàng.", flush=True)
     except Exception as exc:
         print(f"Chưa nạp được model khuôn mặt lúc khởi động: {exc}", flush=True)
+    try:
+        from .mrz_ocr import preload_ocr_engine
+
+        preload_ocr_engine()
+        print("Engine OCR đọc MRZ đã sẵn sàng.", flush=True)
+    except Exception as exc:
+        print(f"Chưa nạp được engine OCR lúc khởi động: {exc}", flush=True)
 
 
 def main() -> int:
