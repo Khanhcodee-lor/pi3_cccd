@@ -55,6 +55,40 @@
     }
     input:focus { outline: 3px solid rgba(18, 106, 91, .15); border-color: var(--green); }
     .hint { margin: 8px 0 0; color: var(--muted); font-size: .8rem; line-height: 1.5; }
+    .mrz-suggestions { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; background: #f8fbfa; padding: 10px; }
+    .mrz-suggestions[hidden] { display: none; }
+    .mrz-suggestions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--muted); font-size: .74rem; font-weight: 700; }
+    .mrz-suggestions-clear { padding: 3px 8px; background: transparent; color: var(--muted); font-size: .72rem; border-radius: 6px; }
+    .mrz-suggestions-clear:hover { background: #e8efed; color: var(--ink); }
+    .mrz-suggestion-list { display: grid; gap: 6px; }
+    .mrz-suggestion-item { display: flex; align-items: center; gap: 6px; }
+    .mrz-suggestion-pick {
+      flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fff;
+      color: var(--ink); text-align: left; font-size: .82rem; font-weight: 600;
+    }
+    .mrz-suggestion-pick:hover { border-color: var(--green); background: var(--mint); }
+    .mrz-suggestion-code { font: 650 .82rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; }
+    .mrz-suggestion-name { color: var(--muted); font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+    .mrz-suggestion-remove { flex: none; width: 32px; height: 34px; background: transparent; color: var(--muted); font-size: .9rem; }
+    .mrz-suggestion-remove:hover { background: #fff2f0; color: var(--error); }
+    .mrz-suggestions { margin-top: 10px; border: 1px solid var(--line); border-radius: 12px; background: #f8fbfa; padding: 10px; }
+    .mrz-suggestions[hidden] { display: none; }
+    .mrz-suggestions-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; color: var(--muted); font-size: .74rem; font-weight: 700; }
+    .mrz-suggestions-clear { padding: 3px 8px; background: transparent; color: var(--muted); font-size: .72rem; border-radius: 6px; }
+    .mrz-suggestions-clear:hover { background: #e8efed; color: var(--ink); }
+    .mrz-suggestion-list { display: grid; gap: 6px; }
+    .mrz-suggestion-item { display: flex; align-items: center; gap: 6px; }
+    .mrz-suggestion-pick {
+      flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; background: #fff;
+      color: var(--ink); text-align: left; font-size: .82rem; font-weight: 600;
+    }
+    .mrz-suggestion-pick:hover { border-color: var(--green); background: var(--mint); }
+    .mrz-suggestion-code { font: 650 .82rem ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .04em; overflow: hidden; text-overflow: ellipsis; }
+    .mrz-suggestion-name { color: var(--muted); font-size: .76rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+    .mrz-suggestion-remove { flex: none; width: 32px; height: 34px; background: transparent; color: var(--muted); font-size: .9rem; }
+    .mrz-suggestion-remove:hover { background: #fff2f0; color: var(--error); }
     .mrz-ready { display: flex; gap: 10px; margin-top: 16px; padding: 12px; border: 1px solid #b6d9cd; border-radius: 10px; background: var(--mint); color: var(--green-dark); font-size: .83rem; line-height: 1.45; }
     .mrz-ready[hidden] { display: none; }
     .mrz-ready-mark { flex: none; font-weight: 900; }
@@ -294,11 +328,11 @@
     <nav class="steps" aria-label="Các bước mở cửa">
       <div class="step current" id="flowStep1" aria-current="step">
         <span class="step-number">1</span>
-        <div><strong>Đưa CCCD vào khe</strong><p>Thẻ đã đăng ký sẽ tự đọc. Thẻ mới cần chụp MRZ một lần bằng điện thoại.</p></div>
+        <div><strong>Nhập / chụp MRZ</strong><p>Nhập 24 ký tự MRZ, chọn từ gợi ý trên web hoặc chụp mặt sau CCCD.</p></div>
       </div>
       <div class="step" id="flowStep2">
         <span class="step-number">2</span>
-        <div><strong>Tra Firebase & đọc chip</strong><p>Pi tra MRZ đã đăng ký theo mã NFC, rồi đọc dữ liệu và ảnh từ chip.</p></div>
+        <div><strong>Đọc chip NFC</strong><p>Đặt CCCD lên đầu đọc để lấy thông tin, ảnh chân dung và lưu lên Firebase.</p></div>
       </div>
       <div class="step" id="flowStep3">
         <span class="step-number">3</span>
@@ -308,35 +342,43 @@
 
     <div class="status" id="status" role="status" aria-live="polite">
       <span class="dot"></span>
-      <div><span id="statusText">Đang chờ CCCD đã đăng ký trên đầu đọc NFC.</span><div class="progress" id="progress" hidden><span id="progressBar"></span></div></div>
+      <div><span id="statusText">Nhập hoặc chụp MRZ 24 ký tự ở Bước 1 để bắt đầu đọc thẻ.</span><div class="progress" id="progress" hidden><span id="progressBar"></span></div></div>
     </div>
 
     <div class="layout">
       <section class="panel scan-panel task-screen" id="mrzTask" aria-labelledby="scan-title">
-        <span class="step-kicker">Đăng ký thẻ mới · chỉ làm một lần</span>
-        <h2 class="panel-title" id="scan-title">Quét MRZ bằng điện thoại</h2>
-        <p class="sub">Thẻ đã đăng ký thì chỉ cần đưa vào khe. Nếu Pi báo thẻ mới, chụp mặt sau CCCD bằng điện thoại để lưu cách đọc thẻ này cho lần sau.</p>
-        <label for="mrzKey">Nhập MRZ thủ công nếu cần · 24 ký tự</label>
-        <input id="mrzKey" name="mrz_key_info" type="text" maxlength="24" minlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="••••••••••••••••••••••••">
+        <span class="step-kicker">Bước 1 · Chuẩn bị MRZ</span>
+        <h2 class="panel-title" id="scan-title">Nhập hoặc quét MRZ</h2>
+        <p class="sub">Nhập 24 ký tự MRZ, chọn nhanh từ các mã đã từng nhập trên web, hoặc chụp mặt sau CCCD bằng điện thoại.</p>
+        <label for="mrzKey">MRZ key info · 24 ký tự</label>
+        <input id="mrzKey" name="mrz_key_info" type="text" maxlength="24" minlength="24" list="mrzKeyDatalist" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="••••••••••••••••••••••••">
+        <datalist id="mrzKeyDatalist"></datalist>
+        <div class="mrz-suggestions" id="mrzSuggestions" hidden>
+          <div class="mrz-suggestions-head">
+            <span>Gợi ý MRZ đã từng nhập trên web</span>
+            <button type="button" class="mrz-suggestions-clear" id="clearMrzHistoryButton">Xóa hết</button>
+          </div>
+          <div class="mrz-suggestion-list" id="mrzSuggestionList"></div>
+        </div>
         <p class="hint">Chụp ảnh đủ nét, thẳng và thấy rõ hai dòng MRZ. Pi dùng ảnh này để đọc mã; ảnh tải lên chỉ xử lý tạm thời.</p>
-        <button class="camera-button" id="cameraButton" type="button" hidden>Thử camera Pi nếu hình đủ rõ</button>
+        <button class="camera-button" id="cameraButton" type="button" hidden>Quét MRZ bằng camera Pi</button>
         <label class="visually-hidden" for="mrzPhoto">Chọn ảnh mặt sau CCCD</label>
         <input class="visually-hidden" id="mrzPhoto" type="file" accept="image/jpeg,image/png,image/webp" capture="environment">
-        <button class="photo-button" id="photoButton" type="button">Chụp / chọn ảnh mặt sau để đăng ký thẻ</button>
+        <button class="photo-button" id="photoButton" type="button">Chụp / chọn ảnh mặt sau CCCD</button>
         <div class="mrz-ready" id="mrzReadyHint" hidden>
           <span class="mrz-ready-mark" aria-hidden="true">✓</span>
-          <span><strong>Đã đọc mã MRZ</strong>Đưa thẻ lên đầu đọc để đăng ký và lưu MRZ mã hóa cho lần sau.</span>
+          <span><strong>Đã có mã MRZ 24 ký tự</strong>Bấm nút bên dưới và đưa thẻ lên đầu đọc NFC.</span>
         </div>
-        <div class="step-actions"><button class="primary" id="continueButton" type="button" disabled>Đăng ký MRZ & đọc chip</button></div>
+        <div class="step-actions"><button class="primary" id="continueButton" type="button" disabled>Đọc chip NFC</button></div>
       </section>
 
       <section class="panel scan-panel task-screen" id="nfcTask" aria-labelledby="nfc-title" hidden>
         <span class="step-kicker">Bước 2 · Đọc chip</span>
         <h2 class="panel-title" id="nfc-title">Quét chip NFC trên CCCD</h2>
-        <p class="sub">Pi đang chờ thẻ. Nếu thẻ đã đăng ký, hệ thống tự lấy MRZ từ Firebase và đọc chip.</p>
-        <div class="card-instructions"><strong>Đưa CCCD vào đầu đọc NFC và giữ yên</strong><p>Thẻ mới sẽ dừng tại bước đăng ký MRZ; thẻ đã đăng ký sẽ được đọc tự động.</p></div>
+        <p class="sub">Đặt CCCD lên đầu đọc NFC và giữ yên. Hệ thống đang dùng mã MRZ ở Bước 1 để đọc dữ liệu và ảnh từ chip.</p>
+        <div class="card-instructions"><strong>Đưa CCCD vào đầu đọc NFC và giữ yên</strong><p>Quá trình đọc sẽ tự hoàn tất và chuyển sang Bước 3 khi lấy xong dữ liệu từ chip.</p></div>
         <button class="primary" id="startButton" type="button" disabled>Đang chờ CCCD…</button>
-        <div class="step-actions"><button class="secondary" id="backButton" type="button">← Đăng ký MRZ cho thẻ mới</button></div>
+        <div class="step-actions"><button class="secondary" id="backButton" type="button">← Quay lại Bước 1 (đổi MRZ)</button></div>
       </section>
 
       <section class="task-screen" id="resultTask" hidden>
@@ -380,7 +422,7 @@
       </section>
     </div>
 
-    <p class="privacy">MRZ không lưu dạng chữ thường: Firebase chỉ giữ mã MRZ đã mã hóa và mã NFC đã băm; khóa giải mã nằm trong tệp riêng trên Pi. Ảnh webcam chỉ xử lý trên Pi, ảnh tải từ điện thoại chỉ xử lý tạm thời.</p>
+    <p class="privacy">Ảnh webcam chỉ xử lý trên Pi, ảnh tải từ điện thoại chỉ xử lý tạm thời; gợi ý MRZ được lưu cục bộ trên trình duyệt này.</p>
   </main>
   <dialog class="face-dialog" id="faceDialog" aria-labelledby="faceDialogTitle" data-scanning="false">
     <section class="face-dialog-shell">
@@ -419,6 +461,10 @@
   </div>
   <script>
     const keyInput = document.getElementById('mrzKey');
+    const mrzSuggestions = document.getElementById('mrzSuggestions');
+    const mrzSuggestionList = document.getElementById('mrzSuggestionList');
+    const mrzKeyDatalist = document.getElementById('mrzKeyDatalist');
+    const clearMrzHistoryButton = document.getElementById('clearMrzHistoryButton');
     const startButton = document.getElementById('startButton');
     const continueButton = document.getElementById('continueButton');
     const photoButton = document.getElementById('photoButton');
@@ -473,11 +519,8 @@
     let polling = false;
     let cameraActive = false;
     let automaticAccessFlow = false;
-    let handsFreeStationMode = true;
-    let lastProcessedMrzKey = null;
-    let mrzRearmTimer = null;
+    let lastSubmittedMrzKey = '';
     let initializingStation = true;
-    let enrollmentPending = false;
     let faceCameraActive = false;
     let faceCameraReady = false;
     let automaticFaceVerification = false;
@@ -485,7 +528,6 @@
     let faceVerificationTimer = null;
     let faceDialogRecordId = null;
     let canVerifyFace = false;
-    let currentCardMrzRegistered = false;
     let currentStatus = 'idle';
     let currentTask = 1;
     let mrzReady = false;
@@ -499,6 +541,111 @@
     let historyCursor = null;
     let historyHasMore = false;
     let historyCount = 0;
+
+    const MRZ_HISTORY_KEY = 'cccd_mrz_history_v1';
+
+    function loadMrzHistory() {
+      try {
+        const raw = localStorage.getItem(MRZ_HISTORY_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter((item) => item && /^[0-9A-Z<]{24}$/.test(String(item.key || '')));
+      } catch (_) {
+        return [];
+      }
+    }
+
+    function saveMrzHistory(items) {
+      try {
+        localStorage.setItem(MRZ_HISTORY_KEY, JSON.stringify(items.slice(0, 12)));
+      } catch (_) {}
+    }
+
+    function rememberMrzKey(rawKey, name = '') {
+      const key = String(rawKey || '').replace(/\s/g, '').toUpperCase();
+      if (!/^[0-9A-Z<]{24}$/.test(key)) return;
+      const items = loadMrzHistory();
+      const existing = items.find((item) => item.key === key);
+      const cleanName = String(name || '').trim() || (existing && existing.name) || '';
+      const updated = [
+        { key, name: cleanName, usedAt: Date.now() },
+        ...items.filter((item) => item.key !== key)
+      ];
+      saveMrzHistory(updated);
+      renderMrzSuggestions();
+    }
+
+    function removeMrzHistoryItem(key) {
+      saveMrzHistory(loadMrzHistory().filter((item) => item.key !== key));
+      renderMrzSuggestions();
+    }
+
+    function renderMrzSuggestions() {
+      if (!mrzSuggestions || !mrzSuggestionList || !mrzKeyDatalist) return;
+      const items = loadMrzHistory();
+      mrzKeyDatalist.replaceChildren();
+      items.forEach((item) => {
+        const option = document.createElement('option');
+        option.value = item.key;
+        if (item.name) option.label = `${item.key} · ${item.name}`;
+        mrzKeyDatalist.append(option);
+      });
+
+      const query = keyInput.value.replace(/\s/g, '').toUpperCase();
+      const filtered = query && query.length < 24
+        ? items.filter((item) => item.key.includes(query) || normalizeHistoryText(item.name || '').includes(normalizeHistoryText(query)))
+        : items;
+
+      mrzSuggestionList.replaceChildren();
+      if (!filtered.length) {
+        mrzSuggestions.hidden = true;
+        return;
+      }
+
+      filtered.slice(0, 6).forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'mrz-suggestion-item';
+
+        const pick = document.createElement('button');
+        pick.type = 'button';
+        pick.className = 'mrz-suggestion-pick';
+        const codeSpan = document.createElement('span');
+        codeSpan.className = 'mrz-suggestion-code';
+        codeSpan.textContent = item.key;
+        pick.append(codeSpan);
+        if (item.name) {
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'mrz-suggestion-name';
+          nameSpan.textContent = item.name;
+          pick.append(nameSpan);
+        }
+        pick.addEventListener('click', () => {
+          keyInput.value = item.key;
+          mrzKeyDraft = item.key;
+          mrzReady = true;
+          updateWorkflow();
+          renderMrzSuggestions();
+          continueButton.focus();
+        });
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'mrz-suggestion-remove';
+        remove.title = 'Xóa gợi ý này';
+        remove.setAttribute('aria-label', `Xóa gợi ý ${item.key}`);
+        remove.textContent = '×';
+        remove.addEventListener('click', () => removeMrzHistoryItem(item.key));
+
+        row.append(pick, remove);
+        mrzSuggestionList.append(row);
+      });
+      mrzSuggestions.hidden = false;
+    }
+
+    clearMrzHistoryButton.addEventListener('click', () => {
+      saveMrzHistory([]);
+      renderMrzSuggestions();
+    });
 
     function clearCameraPreview() {
       cameraPreview.hidden = true;
@@ -748,11 +895,6 @@
 
     function setStatus(state) {
       currentStatus = state.status;
-      if (state.status === 'needs_enrollment') enrollmentPending = true;
-      if (state.status === 'done') enrollmentPending = false;
-      if (['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase'].includes(state.status)
-        && state.mrz_key_info) enrollmentPending = false;
-      if (state.status === 'needs_enrollment') showTask(1);
       if (['waiting_for_card', 'reading_dg1', 'reading_dg2', 'saving_firebase'].includes(state.status)
         || (state.status === 'authenticating' && currentTask === 2)) showTask(2);
       if (['verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened'].includes(state.status)) showTask(3);
@@ -761,7 +903,6 @@
       const scanBusy = ['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase', 'verifying_face', 'opening_door'].includes(state.status);
       const busy = scanBusy || state.status === 'camera_scanning';
       if (busy) statusBox.classList.add('busy');
-      if (state.status === 'needs_enrollment') statusBox.classList.add('enroll');
       if (state.status === 'done' || state.status === 'camera_done' || state.status === 'opening_door' || state.status === 'face_matched' || state.status === 'door_opened') statusBox.classList.add('success');
       if (['error', 'camera_error', 'face_error', 'face_mismatch'].includes(state.status)) statusBox.classList.add('error');
       statusText.textContent = state.message || '';
@@ -772,10 +913,10 @@
       cameraButton.disabled = scanBusy || (state.status === 'authenticating' && !cameraActive);
       cameraButton.textContent = cameraActive
         ? (automaticAccessFlow ? 'Hủy quy trình' : 'Dừng quét MRZ')
-        : 'Thử camera Pi nếu hình đủ rõ';
-      startButton.textContent = handsFreeStationMode && state.status === 'waiting_for_card'
-        ? 'Pi đang tự chờ CCCD…'
-        : 'Đọc thẻ đã đăng ký';
+        : 'Quét MRZ bằng camera Pi';
+      startButton.textContent = state.status === 'waiting_for_card'
+        ? 'Pi đang chờ CCCD…'
+        : 'Đọc lại chip NFC';
       if (state.progress) {
         progress.hidden = false;
         progressBar.style.width = `${state.progress.percent}%`;
@@ -785,7 +926,7 @@
       }
       if (state.data && ['done', 'verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened'].includes(state.status)) showResult(state);
       if (state.status === 'done' && historyLoaded && !historyContent.hidden) loadHistory(true);
-      if (state.status === 'idle' || state.status === 'needs_enrollment') {
+      if (state.status === 'idle') {
         result.style.display = 'none';
         emptyState.style.display = 'grid';
       }
@@ -830,7 +971,10 @@
       }
       mrzReady = /^[0-9A-Z<]{24}$/.test(keyInput.value.replace(/\s/g, '').toUpperCase());
       updateWorkflow();
+      renderMrzSuggestions();
     });
+
+    keyInput.addEventListener('focus', () => renderMrzSuggestions());
 
     continueButton.addEventListener('click', async () => {
       const mrzKey = keyInput.value.replace(/\s/g, '').toUpperCase();
@@ -841,6 +985,7 @@
         updateWorkflow();
         return;
       }
+      rememberMrzKey(mrzKey);
       mrzKeyDraft = mrzKey;
       mrzReady = true;
       await startNfcScan(mrzKey);
@@ -850,6 +995,7 @@
       keyInput.value = mrzKeyDraft;
       mrzReady = /^[0-9A-Z<]{24}$/.test(keyInput.value);
       showTask(1);
+      renderMrzSuggestions();
       keyInput.focus();
     });
 
@@ -870,7 +1016,9 @@
       const data = state.data;
       cccdSaved = true;
       canVerifyFace = state.can_verify_face !== false;
-      currentCardMrzRegistered = state.mrz_registered === true;
+      if (data && data.full_name && lastSubmittedMrzKey) {
+        rememberMrzKey(lastSubmittedMrzKey, data.full_name);
+      }
       updatePhotoStorageStatus(state);
       const recordId = state.record_id || data.document_number || data.full_name;
       if (displayedRecordId !== recordId) {
@@ -916,26 +1064,11 @@
           if (state.status === 'done' && !faceCameraActive) startFaceCamera();
         }
       }
-      if (!canVerifyFace && currentCardMrzRegistered && handsFreeStationMode && !initializingStation && state.status === 'done') {
-        scheduleNextCardScan('Thẻ không có ảnh DG2 để xác thực. Đưa thẻ tiếp theo vào khe.', 5000);
-      }
     }
 
-    function updateMrzRegistrationStatus(state) {
-      let kind = '';
-      let message;
-      if (state.mrz_registered) {
-        message = 'Đã đăng ký thẻ này trên Firebase. MRZ được mã hóa; lần sau Pi sẽ tự tra theo mã NFC.';
-      } else {
-        kind = 'warning';
-        message = state.mrz_registration_error
-          ? `Đã đọc thẻ nhưng chưa đăng ký được MRZ để dùng lại: ${state.mrz_registration_error}`
-          : 'Thẻ này chưa có MRZ đăng ký để dùng lại.';
-      }
+    function updateMrzRegistrationStatus() {
       [mrzRegistrationStatus, mrzRegistrationStatusDialog].forEach((element) => {
-        element.className = `mrz-registration-status ${kind}`.trim();
-        element.textContent = message;
-        element.hidden = false;
+        if (element) element.hidden = true;
       });
     }
 
@@ -987,21 +1120,20 @@
       }
       const mrzKey = String(rawMrzKey || '').replace(/\s/g, '').toUpperCase();
       const hasMrzKey = /^[0-9A-Z<]{24}$/.test(mrzKey);
-      if (mrzKey && !hasMrzKey) {
+      if (!hasMrzKey) {
         mrzReady = false;
         showTask(1);
         updateWorkflow();
-        setStatus({ status: 'error', message: 'MRZ key info cần đúng 24 ký tự.' });
+        setStatus({ status: 'error', message: 'Nhập hoặc chụp mã MRZ 24 ký tự ở Bước 1 trước khi đọc chip.' });
         keyInput.focus();
         return;
       }
-      handsFreeStationMode = true;
-      enrollmentPending = false;
-      mrzReady = hasMrzKey;
-      mrzKeyDraft = hasMrzKey ? mrzKey : '';
+      rememberMrzKey(mrzKey);
+      lastSubmittedMrzKey = mrzKey;
+      mrzReady = true;
+      mrzKeyDraft = mrzKey;
       cccdSaved = false;
       canVerifyFace = false;
-      currentCardMrzRegistered = false;
       faceDialogRecordId = null;
       clearCameraPreview();
       clearFaceLandmarks();
@@ -1013,16 +1145,14 @@
       startButton.disabled = true;
       setStatus({
         status: 'waiting_for_card',
-        message: hasMrzKey
-          ? 'Đang đăng ký MRZ và đọc chip. Giữ thẻ trên đầu đọc NFC…'
-          : 'Đưa thẻ đã đăng ký vào khe. Pi đang tra MRZ từ Firebase…'
+        message: 'Đang chờ CCCD trên đầu đọc NFC…'
       });
       try {
         const response = await fetch('/api/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
-          body: JSON.stringify({ mrz_key_info: hasMrzKey ? mrzKey : null })
+          body: JSON.stringify({ mrz_key_info: mrzKey })
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || 'Không bắt đầu được lượt quét.');
@@ -1035,7 +1165,7 @@
     }
 
     startButton.addEventListener('click', async () => {
-      await startNfcScan(mrzReady ? (mrzKeyDraft || keyInput.value) : null);
+      await startNfcScan(mrzKeyDraft || keyInput.value);
     });
 
     async function preparePhotoForOcr(file) {
@@ -1091,7 +1221,6 @@
     photoInput.addEventListener('change', async () => {
       const image = photoInput.files && photoInput.files[0];
       if (!image) return;
-      const registeringNewCard = enrollmentPending;
       photoButton.disabled = true;
       setStatus({ status: 'authenticating', message: 'Đang nén ảnh và nhận dạng MRZ…' });
       try {
@@ -1109,15 +1238,10 @@
         result.style.display = 'none';
         emptyState.style.display = 'grid';
         keyInput.value = payload.mrz_key_info;
+        rememberMrzKey(payload.mrz_key_info);
         mrzReady = true;
         updateWorkflow();
-        if (registeringNewCard) {
-          await startNfcScan(payload.mrz_key_info);
-        } else {
-          setStatus({ status: 'idle', message: 'Đã đọc MRZ. Bấm “Đăng ký MRZ & đọc chip” để tiếp tục.' });
-          showTask(1);
-          continueButton.focus();
-        }
+        await startNfcScan(payload.mrz_key_info);
       } catch (error) {
         setStatus({ status: 'error', message: error.message });
       } finally {
@@ -1126,7 +1250,7 @@
       }
     });
 
-    async function startMrzCameraForAccess(blockedMrzKey = null) {
+    async function startMrzCameraForAccess() {
       if (cameraActive) {
         return;
       }
@@ -1138,7 +1262,7 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
-          body: JSON.stringify(blockedMrzKey ? { blocked_mrz_key: blockedMrzKey } : {})
+          body: '{}'
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || 'Không bật được webcam Pi.');
@@ -1159,8 +1283,7 @@
         await stopMrzCamera();
         return;
       }
-      handsFreeStationMode = true;
-      await startMrzCameraForAccess(lastProcessedMrzKey);
+      await startMrzCameraForAccess();
     });
 
     closeMrzCameraButton.addEventListener('click', stopMrzCamera);
@@ -1202,12 +1325,12 @@
           const continueAutomatically = automaticAccessFlow;
           automaticAccessFlow = false;
           cameraActive = false;
-          lastProcessedMrzKey = state.mrz_key_info || null;
           cccdSaved = false;
           canVerifyFace = false;
           result.style.display = 'none';
           emptyState.style.display = 'grid';
           keyInput.value = state.mrz_key_info || '';
+          rememberMrzKey(keyInput.value);
           mrzReady = /^[0-9A-Z<]{24}$/.test(keyInput.value);
           updateWorkflow();
           hideMrzCameraOverlay();
@@ -1221,14 +1344,13 @@
           if (continueAutomatically) {
             await startNfcScan(keyInput.value);
           } else {
-            startButton.focus();
+            continueButton.focus();
           }
           return;
         }
         if (state.status === 'camera_error' || state.status === 'camera_stopped') {
           automaticAccessFlow = false;
           cameraActive = false;
-          if (state.status === 'camera_error') handsFreeStationMode = false;
           hideMrzCameraOverlay();
           clearCameraPreview();
           setStatus({ status: state.status === 'camera_error' ? 'error' : 'idle', message: state.message });
@@ -1385,9 +1507,6 @@
         setStatus({ status, message: payload.message });
         if (payload.unlocked || payload.matched) {
           await stopFaceCamera(true);
-          if (payload.unlocked && handsFreeStationMode && currentCardMrzRegistered) {
-            scheduleNextCardScan('Đã hoàn tất lượt này. Lấy thẻ cũ ra rồi đưa thẻ tiếp theo vào khe.', 6000);
-          }
         }
       } catch (error) {
         if (/model nhận diện|OpenCV|FaceDetectorYN|FaceRecognizerSF|Không tìm thấy model|CCCD_FACE_THRESHOLD|hết hạn|Cửa đã mở/i.test(error.message)) {
@@ -1399,36 +1518,6 @@
         faceVerificationInFlight = false;
         scheduleAutomaticFaceVerification(1000);
       }
-    }
-
-    function scheduleNextCardScan(message, delay) {
-      if (!handsFreeStationMode) return;
-      if (mrzRearmTimer) clearTimeout(mrzRearmTimer);
-      setStatus({ status: 'idle', message });
-      mrzRearmTimer = setTimeout(async () => {
-        mrzRearmTimer = null;
-        if (!handsFreeStationMode) return;
-        closeFaceDialog();
-        if (faceCameraActive) await stopFaceCamera();
-        clearCameraPreview();
-        clearFaceLandmarks();
-        await fetch('/api/clear', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store',
-          body: '{}'
-        }).catch(() => {});
-        cccdSaved = false;
-        canVerifyFace = false;
-        faceDialogRecordId = null;
-        mrzKeyDraft = '';
-        keyInput.value = '';
-        mrzReady = false;
-        result.style.display = 'none';
-        emptyState.style.display = 'grid';
-        showTask(1);
-        await startNfcScan();
-      }, delay);
     }
 
     window.addEventListener('pagehide', () => {
@@ -1459,15 +1548,17 @@
       mrzKeyDraft = '';
       keyInput.value = '';
       faceDialogRecordId = null;
-      mrzReady = /^[0-9A-Z<]{24}$/.test(keyInput.value);
+      displayedRecordId = null;
+      mrzReady = false;
       canVerifyFace = false;
       showTask(1);
-      setStatus({ status: 'idle', message: 'Đã xóa thông tin khỏi trang. Đang chờ thẻ mới.' });
-      handsFreeStationMode = true;
-      await startNfcScan();
+      renderMrzSuggestions();
+      setStatus({ status: 'idle', message: 'Nhập hoặc chụp MRZ 24 ký tự ở Bước 1 để bắt đầu đọc thẻ.' });
+      keyInput.focus();
     });
 
     async function initializeAccessStation() {
+      renderMrzSuggestions();
       let scanState;
       try {
         const response = await fetch('/api/status', { cache: 'no-store' });
@@ -1478,7 +1569,6 @@
         setStatus({ status: 'error', message: 'Mất kết nối tới web server trên Pi.' });
         return;
       }
-      handsFreeStationMode = true;
       const cameraResponse = await fetch('/api/camera/status', { cache: 'no-store' }).catch(() => null);
       const cameraState = cameraResponse && cameraResponse.ok ? await cameraResponse.json() : null;
       initializingStation = false;
@@ -1513,11 +1603,12 @@
         pollFaceCameraReady();
         return;
       }
-      if (scanState.status === 'needs_enrollment') return;
       if (cameraState && cameraState.status === 'camera_scanning') {
         await fetch('/api/camera/stop', { method: 'POST', cache: 'no-store' }).catch(() => {});
       }
-      await startNfcScan();
+      if (!cccdSaved) {
+        showTask(1);
+      }
     }
 
     initializeAccessStation();
