@@ -543,6 +543,39 @@
     let historyCount = 0;
 
     const MRZ_HISTORY_KEY = 'cccd_mrz_history_v1';
+    const MRZ_DISMISSED_KEY = 'cccd_mrz_dismissed_v1';
+    let firebaseMrzSuggestions = [];
+
+    function icaoCheckDigit(value) {
+      const weights = [7, 3, 1];
+      let total = 0;
+      for (let i = 0; i < value.length; i += 1) {
+        const ch = value[i];
+        let num = 0;
+        if (ch >= '0' && ch <= '9') num = ch.charCodeAt(0) - 48;
+        else if (ch >= 'A' && ch <= 'Z') num = ch.charCodeAt(0) - 55;
+        total += num * weights[i % 3];
+      }
+      return String(total % 10);
+    }
+
+    function dateToMrzYYMMDD(text) {
+      const match = String(text || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+      if (!match) return '';
+      const [, dd, mm, yyyy] = match;
+      return `${yyyy.slice(-2)}${mm}${dd}`;
+    }
+
+    function mrzKeyFromHistoryItem(item) {
+      const rawDoc = String((item && item.document_number) || '').replace(/\s/g, '').toUpperCase();
+      if (!rawDoc || rawDoc.length > 9 || !/^[0-9A-Z<]+$/.test(rawDoc)) return '';
+      const doc9 = rawDoc.padEnd(9, '<');
+      const birth = dateToMrzYYMMDD(item && item.date_of_birth);
+      const expiry = dateToMrzYYMMDD(item && item.expiry_date);
+      if (!birth || !expiry) return '';
+      const key = `${doc9}${icaoCheckDigit(doc9)}${birth}${icaoCheckDigit(birth)}${expiry}${icaoCheckDigit(expiry)}`;
+      return /^[0-9A-Z<]{24}$/.test(key) ? key : '';
+    }
 
     function loadMrzHistory() {
       try {
@@ -555,17 +588,53 @@
       }
     }
 
+    function loadDismissedMrzKeys() {
+      try {
+        const raw = localStorage.getItem(MRZ_DISMISSED_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
+      } catch (_) {
+        return new Set();
+      }
+    }
+
+    function saveDismissedMrzKeys(keysSet) {
+      try {
+        localStorage.setItem(MRZ_DISMISSED_KEY, JSON.stringify(Array.from(keysSet).slice(0, 50)));
+      } catch (_) {}
+    }
+
     function saveMrzHistory(items) {
       try {
         localStorage.setItem(MRZ_HISTORY_KEY, JSON.stringify(items.slice(0, 12)));
       } catch (_) {}
     }
 
+    function getMergedMrzSuggestions() {
+      const dismissed = loadDismissedMrzKeys();
+      const merged = [];
+      const byKey = new Map();
+      [...loadMrzHistory(), ...firebaseMrzSuggestions].forEach((item) => {
+        if (!item || !item.key || dismissed.has(item.key)) return;
+        const existing = byKey.get(item.key);
+        if (existing) {
+          if (!existing.name && item.name) existing.name = item.name;
+          return;
+        }
+        const entry = { key: item.key, name: item.name || '', usedAt: item.usedAt || 0 };
+        byKey.set(item.key, entry);
+        merged.push(entry);
+      });
+      return merged;
+    }
+
     function rememberMrzKey(rawKey, name = '') {
       const key = String(rawKey || '').replace(/\s/g, '').toUpperCase();
       if (!/^[0-9A-Z<]{24}$/.test(key)) return;
+      const dismissed = loadDismissedMrzKeys();
+      if (dismissed.delete(key)) saveDismissedMrzKeys(dismissed);
       const items = loadMrzHistory();
-      const existing = items.find((item) => item.key === key);
+      const existing = items.find((item) => item.key === key) || firebaseMrzSuggestions.find((item) => item.key === key);
       const cleanName = String(name || '').trim() || (existing && existing.name) || '';
       const updated = [
         { key, name: cleanName, usedAt: Date.now() },
@@ -577,12 +646,31 @@
 
     function removeMrzHistoryItem(key) {
       saveMrzHistory(loadMrzHistory().filter((item) => item.key !== key));
+      const dismissed = loadDismissedMrzKeys();
+      dismissed.add(key);
+      saveDismissedMrzKeys(dismissed);
       renderMrzSuggestions();
+    }
+
+    async function loadMrzSuggestionsFromFirebase() {
+      try {
+        const response = await fetch('/api/history', { cache: 'no-store' });
+        if (!response.ok) return;
+        const payload = await response.json();
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        firebaseMrzSuggestions = items
+          .map((item) => ({
+            key: mrzKeyFromHistoryItem(item),
+            name: String((item && item.full_name) || '').trim(),
+          }))
+          .filter((item) => Boolean(item.key));
+        renderMrzSuggestions();
+      } catch (_) {}
     }
 
     function renderMrzSuggestions() {
       if (!mrzSuggestions || !mrzSuggestionList || !mrzKeyDatalist) return;
-      const items = loadMrzHistory();
+      const items = getMergedMrzSuggestions();
       mrzKeyDatalist.replaceChildren();
       items.forEach((item) => {
         const option = document.createElement('option');
@@ -643,6 +731,9 @@
     }
 
     clearMrzHistoryButton.addEventListener('click', () => {
+      const dismissed = loadDismissedMrzKeys();
+      getMergedMrzSuggestions().forEach((item) => dismissed.add(item.key));
+      saveDismissedMrzKeys(dismissed);
       saveMrzHistory([]);
       renderMrzSuggestions();
     });
@@ -1559,6 +1650,7 @@
 
     async function initializeAccessStation() {
       renderMrzSuggestions();
+      loadMrzSuggestionsFromFirebase();
       let scanState;
       try {
         const response = await fetch('/api/status', { cache: 'no-store' });
