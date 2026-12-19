@@ -94,6 +94,44 @@ chmod 600 ~/.config/p3_cccd/firebase-service-account.json
 systemctl --user restart cccd-web.service
 ```
 
+### Hiển thị IP, Web và trạng thái cửa trên màn hình OLED I2C
+
+`cccd-web.service` tự động cập nhật IP của Pi, địa chỉ web server và trạng thái quét/cửa lên màn hình OLED I2C (`SSD1306` hoặc `SH1106`, không cần cài thêm thư viện Python ngoài `Pillow` có sẵn).
+
+1. Nối 4 chân OLED vào hàng chân 40-pin của Raspberry Pi:
+   - `VCC` → chân vật lý `1` (`3V3 power`)
+   - `GND` → chân vật lý `9` (`Ground`, hoặc chân GND khác như `6`, `14`)
+   - `SDA` → chân vật lý `3` (`GPIO 2 / SDA`)
+   - `SCL` → chân vật lý `5` (`GPIO 3 / SCL`)
+2. Bật I2C trên Pi, cấp quyền nhóm `i2c` cho user chạy service rồi khởi động lại Pi:
+
+```bash
+sudo raspi-config nonint do_i2c 0
+sudo usermod -aG i2c khanh
+sudo reboot
+```
+
+3. Kiểm tra thử màn hình trực tiếp trên Pi:
+
+```bash
+cd ~/p3_cccd
+.venv/bin/python -m cccd_reader.oled
+```
+
+4. Các biến môi trường tùy chọn trong `~/.config/p3_cccd/web.env` (chỉ cần thêm nếu khác mặc định `ssd1306`, `128x64`, bus `1`, địa chỉ tự dò `0x3c`/`0x3d`):
+
+```text
+CCCD_OLED_ENABLED=true
+CCCD_OLED_CONTROLLER=ssd1306
+CCCD_OLED_I2C_BUS=1
+CCCD_OLED_I2C_ADDR=0x3c
+CCCD_OLED_WIDTH=128
+CCCD_OLED_HEIGHT=64
+CCCD_OLED_ROTATE=0
+```
+
+Nếu dùng màn hình 1.3" chip `SH1106`, đặt `CCCD_OLED_CONTROLLER=sh1106`; nếu màn hình 0.91" (`128x32`), đặt `CCCD_OLED_HEIGHT=32`; nếu lắp ngược chiều, đặt `CCCD_OLED_ROTATE=180`. Khi chưa cắm OLED hoặc chưa bật I2C, web server vẫn chạy bình thường.
+
 ### Luồng hoạt động
 
 1. Mở trang web và đưa thẻ đã đăng ký vào đầu đọc. Pi đọc mã NFC, tìm MRZ đã mã hóa trong Firebase, rồi dùng MRZ đó xác thực BAC.

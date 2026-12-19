@@ -9,13 +9,16 @@ import hmac
 import json
 import mimetypes
 import os
+import sys
 import threading
 import time
 from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Callable
 from urllib.parse import parse_qs, urlparse
 
+from .oled import OledManager
 from .scanner import ScanResult, scan_card
 from .webcam import WebcamManager
 
@@ -33,8 +36,9 @@ RUNNING_STATES = {
 
 
 class ScanManager:
-    def __init__(self):
+    def __init__(self, on_change: Callable[[], None] | None = None):
         self._lock = threading.Lock()
+        self._on_change = on_change
         self._photo_path: Path | None = None
         self._record_id: str | None = None
         self._scan_finished_at: float | None = None
@@ -45,6 +49,13 @@ class ScanManager:
             "progress": None,
             "data": None,
         }
+
+    def set_on_change(self, on_change: Callable[[], None] | None) -> None:
+        self._on_change = on_change
+
+    def _notify(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -69,6 +80,7 @@ class ScanManager:
                 "data": None,
             }
 
+        self._notify()
         thread = threading.Thread(target=self._scan, args=(key,), daemon=True)
         thread.start()
         return True, "Đã bắt đầu quét."
@@ -87,6 +99,7 @@ class ScanManager:
                 "progress": None,
                 "data": None,
             }
+        self._notify()
 
     def photo(self) -> tuple[bytes, str] | None:
         with self._lock:
@@ -105,6 +118,7 @@ class ScanManager:
             progress = {"done": done, "total": total, "percent": int(done * 100 / total) if total else 100}
         with self._lock:
             self._state.update({"status": stage, "message": message, "progress": progress})
+        self._notify()
 
     def _scan(self, key: str) -> None:
         try:
@@ -142,6 +156,7 @@ class ScanManager:
                     "photo_upload_error": photo_upload_error,
                     "can_verify_face": result.photo_path is not None,
                 }
+            self._notify()
         except Exception as exc:
             with self._lock:
                 self._photo_path = None
@@ -151,6 +166,7 @@ class ScanManager:
                     "progress": None,
                     "data": None,
                 }
+            self._notify()
 
     def begin_face_verification(self) -> Path:
         with self._lock:
@@ -173,7 +189,9 @@ class ScanManager:
                 "message": "Đang so khớp khuôn mặt với ảnh trên CCCD…",
                 "progress": None,
             }
-            return self._photo_path
+            photo_path = self._photo_path
+        self._notify()
+        return photo_path
 
     def finish_face_verification(
         self,
@@ -191,6 +209,7 @@ class ScanManager:
                 "progress": None,
                 "face_score": score,
             }
+        self._notify()
 
     def set_face_opening(self, message: str, score: float) -> None:
         """Show a successful match while the servo/relay is being actuated."""
@@ -202,6 +221,7 @@ class ScanManager:
                 "progress": None,
                 "face_score": score,
             }
+        self._notify()
 
 
 class WebHandler(BaseHTTPRequestHandler):
@@ -517,7 +537,22 @@ class CCCDHTTPServer(ThreadingHTTPServer):
         self.scan_manager = ScanManager()
         self.webcam_manager = WebcamManager()
         self.password = password
+        self.oled_manager: OledManager | None = None
         super().__init__(address, handler)
+        try:
+            self.oled_manager = OledManager(
+                port=self.server_address[1],
+                get_scan_state=self.scan_manager.snapshot,
+            )
+            self.scan_manager.set_on_change(self.oled_manager.notify)
+            self.oled_manager.start()
+        except Exception as exc:
+            print(f"Không khởi tạo được OLED ({exc}); web server vẫn chạy bình thường.", file=sys.stderr)
+
+    def server_close(self) -> None:
+        if self.oled_manager is not None:
+            self.oled_manager.stop()
+        super().server_close()
 
 
 def _preload_face_models() -> None:
