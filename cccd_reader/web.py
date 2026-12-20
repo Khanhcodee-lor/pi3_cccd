@@ -127,18 +127,24 @@ class ScanManager:
 
             record_id = save_cccd(result.fields)
             photo_in_firebase = False
+            photo_storage = None
             photo_message = ""
             photo_upload_error = None
             if result.photo_path is not None:
                 try:
                     from .firebase_store import save_cccd_photo
 
-                    save_cccd_photo(record_id, result.photo_path)
+                    photo_storage = save_cccd_photo(record_id, result.photo_path)
                     photo_in_firebase = True
-                    photo_message = " Đã lưu cả ảnh chân dung lên Firebase Storage."
+                    storage_names = {
+                        "cloudinary": "Cloudinary",
+                        "storage": "Firebase Storage",
+                        "firestore": "Firestore",
+                    }
+                    photo_message = f" Đã lưu cả ảnh chân dung lên {storage_names.get(photo_storage, 'Firebase')}."
                 except Exception as exc:
-                    photo_upload_error = str(exc) or "Lỗi không xác định khi tải ảnh lên Firebase Storage."
-                    photo_message = f" Ảnh chân dung chưa được lưu lên Firebase: {photo_upload_error}"
+                    photo_upload_error = str(exc) or "Lỗi không xác định khi lưu ảnh chân dung."
+                    photo_message = f" Ảnh chân dung chưa được lưu: {photo_upload_error}"
             else:
                 photo_message = " Không trích xuất được ảnh DG2, chỉ lưu dữ liệu chữ."
             with self._lock:
@@ -153,6 +159,7 @@ class ScanManager:
                     "mrz_lines": result.mrz_lines,
                     "record_id": record_id,
                     "photo_in_firebase": photo_in_firebase,
+                    "photo_storage": photo_storage,
                     "photo_upload_error": photo_upload_error,
                     "can_verify_face": result.photo_path is not None,
                 }
@@ -543,11 +550,19 @@ class CCCDHTTPServer(ThreadingHTTPServer):
             self.oled_manager = OledManager(
                 port=self.server_address[1],
                 get_scan_state=self.scan_manager.snapshot,
+                get_camera_state=self.webcam_manager.snapshot,
             )
             self.scan_manager.set_on_change(self.oled_manager.notify)
+            self.webcam_manager.set_on_change(self.oled_manager.notify)
             self.oled_manager.start()
         except Exception as exc:
             print(f"Không khởi tạo được OLED ({exc}); web server vẫn chạy bình thường.", file=sys.stderr)
+
+    def handle_error(self, request, client_address) -> None:
+        _exc_type, exc_value, _tb = sys.exc_info()
+        if isinstance(exc_value, (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self) -> None:
         if self.oled_manager is not None:

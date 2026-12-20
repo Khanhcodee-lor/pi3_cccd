@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from io import BytesIO
+import json
 import mimetypes
 import os
 from pathlib import Path
 import re
 import secrets
 import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 import uuid
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -17,6 +23,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 _LOCK = threading.Lock()
 _MRZ_KEY_LOCK = threading.Lock()
 _DEFAULT_STORAGE_BUCKET = "cccd-pi3.firebasestorage.app"
+_DEFAULT_CLOUDINARY_CLOUD_NAME = "jcyc8w9i"
+_DEFAULT_CLOUDINARY_API_KEY = "566445564523891"
+_DEFAULT_CLOUDINARY_API_SECRET = "O1DnkPbP4_J4mr2b7It0V1-N8Yc"
+_MAX_FIRESTORE_PHOTO_BYTES = 700_000
 _FIELDS = (
     "full_name",
     "document_number",
@@ -211,13 +221,222 @@ def find_cccd_mrz_by_uid(card_uid: str) -> str | None:
     return _decrypt_mrz_key(encrypted_key, uid_hash, master_key)
 
 
-def save_cccd_photo(record_id: str, photo_path: Path) -> None:
-    """Tải ảnh DG2 lên bucket riêng tư và lưu đường dẫn trong document CCCD."""
+def _photo_storage_mode() -> str:
+    mode = os.environ.get("FIREBASE_PHOTO_STORAGE", "cloudinary").strip().lower() or "cloudinary"
+    if mode not in {"firestore", "cloudinary", "storage"}:
+        raise RuntimeError("FIREBASE_PHOTO_STORAGE chỉ nhận `firestore`, `cloudinary` hoặc `storage`.")
+    return mode
+
+
+def _cloudinary_config() -> tuple[str, str, str, str, str]:
+    cloud_name = os.environ.get("CLOUDINARY_CLOUD_NAME", "").strip() or _DEFAULT_CLOUDINARY_CLOUD_NAME
+    api_key = os.environ.get("CLOUDINARY_API_KEY", "").strip() or _DEFAULT_CLOUDINARY_API_KEY
+    api_secret = os.environ.get("CLOUDINARY_API_SECRET", "").strip() or _DEFAULT_CLOUDINARY_API_SECRET
+    if not cloud_name or not api_key or not api_secret:
+        raise RuntimeError(
+            "Chưa cấu hình Cloudinary. Đặt CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, "
+            "CLOUDINARY_API_SECRET trong web.env."
+        )
+    folder = os.environ.get("CLOUDINARY_FOLDER", "cccd_photos").strip().strip("/") or "cccd_photos"
+    delivery_type = os.environ.get("CLOUDINARY_DELIVERY_TYPE", "private").strip().lower() or "private"
+    if delivery_type not in {"private", "authenticated", "upload"}:
+        raise RuntimeError("CLOUDINARY_DELIVERY_TYPE chỉ nhận `private`, `authenticated` hoặc `upload`.")
+    return cloud_name, api_key, api_secret, folder, delivery_type
+
+
+def _cloudinary_signature(params: dict[str, str], api_secret: str) -> str:
+    filtered = {key: str(val) for key, val in params.items() if val is not None and str(val) != ""}
+    payload = "&".join(f"{key}={filtered[key]}" for key in sorted(filtered))
+    return hashlib.sha1((payload + api_secret).encode("utf-8")).hexdigest()
+
+
+def _multipart_form_data(
+    fields: dict[str, str],
+    file_field: tuple[str, str, str, bytes],
+) -> tuple[bytes, str]:
+    boundary = f"----cccd{uuid.uuid4().hex}"
+    body = bytearray()
+    for name, value in fields.items():
+        body.extend(f"--{boundary}\r\n".encode("ascii"))
+        body.extend(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode("utf-8"))
+        body.extend(f"{value}\r\n".encode("utf-8"))
+
+    field_name, filename, content_type, data = file_field
+    body.extend(f"--{boundary}\r\n".encode("ascii"))
+    body.extend(
+        f'Content-Disposition: form-data; name="{field_name}"; filename="{filename}"\r\n'.encode("utf-8")
+    )
+    body.extend(f"Content-Type: {content_type}\r\n\r\n".encode("ascii"))
+    body.extend(data)
+    body.extend(f"\r\n--{boundary}--\r\n".encode("ascii"))
+    return bytes(body), f"multipart/form-data; boundary={boundary}"
+
+
+def _cloudinary_post_form(url: str, fields: dict[str, str], file_field: tuple[str, str, str, bytes] | None = None) -> dict:
+    if file_field is not None:
+        body, content_type = _multipart_form_data(fields, file_field)
+    else:
+        body = urllib.parse.urlencode(fields).encode("utf-8")
+        content_type = "application/x-www-form-urlencoded"
+    request = urllib.request.Request(url, data=body, method="POST")
+    request.add_header("Content-Type", content_type)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"Lỗi Cloudinary ({exc.code}): {detail or exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Không kết nối được Cloudinary: {exc.reason}") from exc
+
+
+def _cloudinary_upload_photo(record_id: str, path: Path) -> tuple[str, str, str, str]:
+    cloud_name, api_key, api_secret, folder, delivery_type = _cloudinary_config()
+    photo_bytes, content_type = _encode_firestore_photo(path)
+    timestamp = str(int(time.time()))
+    public_id = f"{folder}/{record_id}/{uuid.uuid4().hex}"
+    signed_params = {
+        "public_id": public_id,
+        "timestamp": timestamp,
+        "type": delivery_type,
+    }
+    signature = _cloudinary_signature(signed_params, api_secret)
+    fields = {
+        **signed_params,
+        "api_key": api_key,
+        "signature": signature,
+    }
+    url = f"https://api.cloudinary.com/v1_1/{urllib.parse.quote(cloud_name)}/image/upload"
+    payload = _cloudinary_post_form(url, fields, ("file", "avatar.jpg", content_type, photo_bytes))
+    uploaded_id = str(payload.get("public_id") or public_id)
+    uploaded_format = str(payload.get("format") or "jpg")
+    uploaded_type = str(payload.get("type") or delivery_type)
+    return uploaded_id, uploaded_format, uploaded_type, content_type
+
+
+def _cloudinary_delete_photo(public_id: str, delivery_type: str) -> None:
+    cloud_name, api_key, api_secret, _folder, default_type = _cloudinary_config()
+    timestamp = str(int(time.time()))
+    signed_params = {
+        "invalidate": "true",
+        "public_id": public_id,
+        "timestamp": timestamp,
+        "type": delivery_type or default_type,
+    }
+    fields = {
+        **signed_params,
+        "api_key": api_key,
+        "signature": _cloudinary_signature(signed_params, api_secret),
+    }
+    url = f"https://api.cloudinary.com/v1_1/{urllib.parse.quote(cloud_name)}/image/destroy"
+    _cloudinary_post_form(url, fields)
+
+
+def _cloudinary_download_photo(public_id: str, img_format: str, delivery_type: str) -> tuple[bytes, str] | None:
+    cloud_name, api_key, api_secret, _folder, default_type = _cloudinary_config()
+    now = int(time.time())
+    signed_params = {
+        "expires_at": str(now + 120),
+        "format": img_format or "jpg",
+        "public_id": public_id,
+        "timestamp": str(now),
+        "type": delivery_type or default_type,
+    }
+    query = urllib.parse.urlencode({
+        **signed_params,
+        "api_key": api_key,
+        "signature": _cloudinary_signature(signed_params, api_secret),
+    })
+    url = f"https://api.cloudinary.com/v1_1/{urllib.parse.quote(cloud_name)}/image/download?{query}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as response:
+            content_type = response.headers.get_content_type() or "image/jpeg"
+            return response.read(), content_type
+    except Exception:
+        return None
+
+
+def _encode_firestore_photo(path: Path) -> tuple[bytes, str]:
+    raw = path.read_bytes()
+    if path.suffix.lower() in {".jpg", ".jpeg"} and 0 < len(raw) <= _MAX_FIRESTORE_PHOTO_BYTES:
+        return raw, "image/jpeg"
+
+    try:
+        from PIL import Image
+    except ImportError as exc:
+        raise RuntimeError("Chưa cài Pillow để nén ảnh chân dung lưu vào Firestore.") from exc
+
+    with Image.open(BytesIO(raw)) as source:
+        rgb = source.convert("RGB")
+        rgb.thumbnail((480, 640))
+        for quality in (85, 72, 58):
+            out = BytesIO()
+            rgb.save(out, format="JPEG", quality=quality, optimize=True)
+            encoded = out.getvalue()
+            if len(encoded) <= _MAX_FIRESTORE_PHOTO_BYTES:
+                return encoded, "image/jpeg"
+
+        rgb.thumbnail((320, 420))
+        out = BytesIO()
+        rgb.save(out, format="JPEG", quality=60, optimize=True)
+        encoded = out.getvalue()
+        if len(encoded) <= _MAX_FIRESTORE_PHOTO_BYTES:
+            return encoded, "image/jpeg"
+
+    raise RuntimeError("Ảnh DG2 quá lớn để lưu trực tiếp vào Firestore.")
+
+
+def save_cccd_photo(record_id: str, photo_path: Path) -> str:
+    """Lưu ảnh DG2 lên Firestore (miễn phí), Cloudinary hoặc Cloud Storage."""
     if not re.fullmatch(r"[0-9a-f]{64}", record_id):
         raise ValueError("Mã CCCD không hợp lệ.")
     path = Path(photo_path)
     if not path.is_file():
         raise RuntimeError("Không tìm thấy ảnh DG2 để tải lên Firebase.")
+
+    client, firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
+    document = client.collection(collection).document(record_id)
+    mode = _photo_storage_mode()
+
+    if mode == "firestore":
+        photo_bytes, content_type = _encode_firestore_photo(path)
+        document.set({
+            "photo_bytes": photo_bytes,
+            "photo_content_type": content_type,
+            "photo_object": firestore.DELETE_FIELD,
+            "cloudinary_public_id": firestore.DELETE_FIELD,
+            "cloudinary_format": firestore.DELETE_FIELD,
+            "cloudinary_type": firestore.DELETE_FIELD,
+        }, merge=True)
+        return "firestore"
+
+    if mode == "cloudinary":
+        previous = document.get().to_dict() or {}
+        public_id, img_format, delivery_type, content_type = _cloudinary_upload_photo(record_id, path)
+        try:
+            document.set({
+                "cloudinary_public_id": public_id,
+                "cloudinary_format": img_format,
+                "cloudinary_type": delivery_type,
+                "photo_content_type": content_type,
+                "photo_bytes": firestore.DELETE_FIELD,
+                "photo_object": firestore.DELETE_FIELD,
+            }, merge=True)
+        except Exception:
+            try:
+                _cloudinary_delete_photo(public_id, delivery_type)
+            except Exception:
+                pass
+            raise
+        previous_id = previous.get("cloudinary_public_id")
+        if isinstance(previous_id, str) and previous_id and previous_id != public_id:
+            try:
+                _cloudinary_delete_photo(previous_id, str(previous.get("cloudinary_type") or delivery_type))
+            except Exception:
+                pass
+        return "cloudinary"
+
     content_type = mimetypes.guess_type(path.name)[0] or {
         ".jpg": "image/jpeg",
         ".jpeg": "image/jpeg",
@@ -227,9 +446,6 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> None:
         raise RuntimeError("Định dạng ảnh DG2 không được hỗ trợ.")
 
     bucket = _storage_bucket()
-    client, _firestore = _firestore_client()
-    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
-    document = client.collection(collection).document(record_id)
     previous = document.get().to_dict() or {}
     object_name = f"cccd_photos/{record_id}/{uuid.uuid4().hex}"
     blob = bucket.blob(object_name)
@@ -239,6 +455,10 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> None:
         document.set({
             "photo_object": object_name,
             "photo_content_type": content_type,
+            "photo_bytes": firestore.DELETE_FIELD,
+            "cloudinary_public_id": firestore.DELETE_FIELD,
+            "cloudinary_format": firestore.DELETE_FIELD,
+            "cloudinary_type": firestore.DELETE_FIELD,
         }, merge=True)
     except Exception:
         try:
@@ -252,10 +472,11 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> None:
             bucket.blob(previous_object).delete()
         except Exception:
             pass
+    return "storage"
 
 
 def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
-    """Đọc ảnh DG2 đã lưu; không tạo URL tải công khai."""
+    """Đọc ảnh DG2 đã lưu từ Firestore, Cloudinary hoặc Cloud Storage."""
     if not re.fullmatch(r"[0-9a-f]{64}", record_id):
         raise ValueError("Mã ảnh CCCD không hợp lệ.")
     client, _firestore = _firestore_client()
@@ -264,6 +485,18 @@ def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
     if not snapshot.exists:
         return None
     data = snapshot.to_dict() or {}
+    photo_bytes = data.get("photo_bytes")
+    if isinstance(photo_bytes, (bytes, bytearray)) and len(photo_bytes) > 0:
+        return bytes(photo_bytes), data.get("photo_content_type") or "image/jpeg"
+
+    cloudinary_id = data.get("cloudinary_public_id")
+    if isinstance(cloudinary_id, str) and cloudinary_id:
+        return _cloudinary_download_photo(
+            cloudinary_id,
+            str(data.get("cloudinary_format") or "jpg"),
+            str(data.get("cloudinary_type") or "private"),
+        )
+
     object_name = data.get("photo_object")
     if not object_name:
         return None
@@ -272,10 +505,13 @@ def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
     ):
         raise RuntimeError("Đường dẫn ảnh CCCD trong Firestore không hợp lệ.")
 
-    blob = _storage_bucket().blob(object_name)
-    if not blob.exists():
+    try:
+        blob = _storage_bucket().blob(object_name)
+        if not blob.exists():
+            return None
+        return blob.download_as_bytes(), data.get("photo_content_type") or blob.content_type or "image/jpeg"
+    except Exception:
         return None
-    return blob.download_as_bytes(), data.get("photo_content_type") or blob.content_type or "image/jpeg"
 
 
 def list_cccd_page(cursor: str | None = None, page_size: int = 25) -> dict:
@@ -315,7 +551,9 @@ def list_cccd_page(cursor: str | None = None, page_size: int = 25) -> dict:
         records.append({
             **{name: data.get(name, "") for name in fields},
             "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else None,
-            "photo_id": snapshot.id if data.get("photo_object") else None,
+            "photo_id": snapshot.id if (
+                data.get("photo_bytes") or data.get("cloudinary_public_id") or data.get("photo_object")
+            ) else None,
         })
 
     return {

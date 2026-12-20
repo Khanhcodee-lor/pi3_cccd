@@ -47,13 +47,13 @@ Sau khi service được cài, workflow triển khai sẽ tự khởi động l�
 
 ## Lưu CCCD lên Firebase và xác thực để mở cửa
 
-Sau khi quét NFC thành công, server lưu các trường họ tên, số giấy tờ, giới tính, ngày sinh, quốc tịch, ngày hết hạn và loại giấy tờ vào **Cloud Firestore**; ảnh chân dung DG2 được tải lên **Cloud Storage for Firebase**. Firestore chỉ lưu đường dẫn nội bộ tới ảnh, không tạo URL công khai. Khi đăng ký thẻ, Firestore lưu mã NFC đã băm và MRZ đã mã hóa trong collection `cccd_card_access`; MRZ dạng chữ thường không được gửi lên Firebase. Khóa AES-GCM được tạo riêng trên Pi và giữ ngoài repo. Ảnh vẫn được giữ cục bộ trong `output/` để đối chiếu khuôn mặt.
+Sau khi quét NFC thành công, server lưu các trường họ tên, số giấy tờ, giới tính, ngày sinh, quốc tịch, ngày hết hạn, loại giấy tờ và ảnh chân dung DG2 (nén JPEG gọn dưới giới hạn 1 MB) trực tiếp vào **Cloud Firestore** (dùng được trên gói miễn phí Spark, không cần bật Billing/Storage). Khi đăng ký thẻ, Firestore lưu mã NFC đã băm và MRZ đã mã hóa trong collection `cccd_card_access`; MRZ dạng chữ thường không được gửi lên Firebase. Khóa AES-GCM được tạo riêng trên Pi và giữ ngoài repo. Ảnh vẫn được giữ cục bộ trong `output/` để đối chiếu khuôn mặt.
 
 ### Cấu hình Firebase
 
-1. Tạo project Firebase và bật Cloud Firestore.
-2. Trong Firebase Console, vào **Databases & Storage → Storage → Get started** để tạo bucket. Cloud Storage for Firebase hiện yêu cầu gói Blaze pay-as-you-go; mức dùng vượt phần miễn phí có thể bị tính phí. Xem [yêu cầu gói và bucket](https://firebase.google.com/docs/storage/faqs-storage-changes-announced-sept-2024?hl=vi).
-3. Tạo service account cho Firebase Admin SDK, tải JSON key về Pi và giữ file này ngoài Git. Service account cần quyền đọc/ghi/xóa object trong bucket, ví dụ vai trò **Storage Object Admin**.
+1. Tạo project Firebase và bật **Cloud Firestore**.
+2. *(Tùy chọn)* Mặc định `FIREBASE_PHOTO_STORAGE=cloudinary` đã được cấu hình sẵn để lưu ảnh ở chế độ `private` trên Cloudinary miễn phí. Nếu muốn lưu ảnh trực tiếp trong Firestore thay thế, đặt `FIREBASE_PHOTO_STORAGE=firestore` trong `web.env` (hoặc dùng Firebase Storage nếu đã bật Blaze bằng `FIREBASE_PHOTO_STORAGE=storage` và `FIREBASE_STORAGE_BUCKET=...`).
+3. Tạo service account cho Firebase Admin SDK, tải JSON key về Pi và giữ file này ngoài Git.
 4. Cài thư viện trong virtualenv:
 
 ```bash
@@ -68,7 +68,7 @@ Khi web server khởi động, ứng dụng tự kiểm tra, tải nếu thiếu
 ```text
 FIREBASE_SERVICE_ACCOUNT=/home/khanh/.config/p3_cccd/firebase-service-account.json
 FIREBASE_PROJECT_ID=ten-project-firebase
-FIREBASE_STORAGE_BUCKET=cccd-pi3.firebasestorage.app
+FIREBASE_PHOTO_STORAGE=cloudinary
 FIRESTORE_COLLECTION=cccd_cards
 CCCD_ACCESS_COLLECTION=cccd_card_access
 CCCD_FACE_THRESHOLD=0.363
@@ -82,7 +82,7 @@ CCCD_DOOR_UNLOCK_SECONDS=3
 # CCCD_DOOR_RELAY_ACTIVE_HIGH=false
 ```
 
-`FIREBASE_PROJECT_ID` là tùy chọn nếu JSON đã có project ID. Mặc định ứng dụng dùng bucket `cccd-pi3.firebasestorage.app`; có thể đổi bằng `FIREBASE_STORAGE_BUCKET` trong `web.env`. Nếu nhập dạng `gs://bucket-name`, ứng dụng tự bỏ tiền tố `gs://`. Giữ bucket ở chế độ riêng tư; web Pi tải ảnh qua API dùng cùng cơ chế đăng nhập của trang. Nếu Firebase Storage chưa được tạo hoặc service account thiếu quyền ghi object, ảnh chưa xuất hiện trong lịch sử Firebase. Với servo, `CCCD_DOOR_GPIO_PIN` là chân tín hiệu theo số BCM; ví dụ BCM18 là chân vật lý 12. Servo quay tới `OPEN_ANGLE`, giữ số giây trong `CCCD_DOOR_UNLOCK_SECONDS`, rồi quay về `CLOSED_ANGLE`. Chỉnh hai góc theo cơ cấu cửa của bạn. Dùng nguồn phù hợp cho servo và nối chung GND với Raspberry Pi. Nếu dùng relay thay servo, đặt `CCCD_DOOR_ACTUATOR=relay` và cấu hình mức kích `CCCD_DOOR_RELAY_ACTIVE_HIGH`.
+`FIREBASE_PROJECT_ID` là tùy chọn nếu JSON đã có project ID. Mặc định `FIREBASE_PHOTO_STORAGE=cloudinary` upload ảnh bằng chữ ký API lên Cloudinary ở chế độ `private` (không công khai link, tải lại qua API có đăng nhập của Pi). Nếu đặt `FIREBASE_PHOTO_STORAGE=firestore`, ảnh được lưu trực tiếp trong document Firestore (miễn phí). Nếu chuyển sang `FIREBASE_PHOTO_STORAGE=storage`, cần điền `FIREBASE_STORAGE_BUCKET` (tự bỏ tiền tố `gs://` nếu có) và bật Blaze trên Firebase. Web Pi tải ảnh qua API dùng cùng cơ chế đăng nhập của trang. Với servo, `CCCD_DOOR_GPIO_PIN` là chân tín hiệu theo số BCM; ví dụ BCM18 là chân vật lý 12. Servo quay tới `OPEN_ANGLE`, giữ số giây trong `CCCD_DOOR_UNLOCK_SECONDS`, rồi quay về `CLOSED_ANGLE`. Chỉnh hai góc theo cơ cấu cửa của bạn. Dùng nguồn phù hợp cho servo và nối chung GND với Raspberry Pi. Nếu dùng relay thay servo, đặt `CCCD_DOOR_ACTUATOR=relay` và cấu hình mức kích `CCCD_DOOR_RELAY_ACTIVE_HIGH`.
 
 Khóa MRZ được tạo tự động ở lần đăng ký thẻ đầu tiên; mặc định là `/home/khanh/.config/p3_cccd/mrz-encryption.key`. Tệp có quyền `0600`, không đưa vào Git hay đồng bộ deploy. Giữ nguyên khóa khi cập nhật code; nếu chuyển sang Pi khác, cần chuyển khóa an toàn cùng cấu hình service account.
 

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from typing import Callable
 
 from .mrz_ocr import read_mrz_key_live
 
@@ -52,8 +53,9 @@ def _jpeg_frames(stream, stop_event: threading.Event):
 class WebcamManager:
     MAX_SESSION_SECONDS = 120
 
-    def __init__(self):
+    def __init__(self, on_change: Callable[[], None] | None = None):
         self._condition = threading.Condition()
+        self._on_change = on_change
         self._frame: bytes | None = None
         self._frame_at: float | None = None
         self._sequence = 0
@@ -65,6 +67,13 @@ class WebcamManager:
             "mrz_key_info": None,
             "camera_mode": None,
         }
+
+    def set_on_change(self, on_change: Callable[[], None] | None) -> None:
+        self._on_change = on_change
+
+    def _notify(self) -> None:
+        if self._on_change is not None:
+            self._on_change()
 
     def snapshot(self) -> dict:
         with self._condition:
@@ -140,6 +149,7 @@ class WebcamManager:
             }
             stop_event = self._stop_event
 
+        self._notify()
         threading.Thread(
             target=self._capture_loop,
             args=(stop_event, recognize_mrz),
@@ -172,6 +182,7 @@ class WebcamManager:
                 "camera_mode": None,
             }
             self._condition.notify_all()
+        self._notify()
         self._terminate(process)
 
     @staticmethod
@@ -201,6 +212,7 @@ class WebcamManager:
             }
             stop_event.set()
             self._condition.notify_all()
+        self._notify()
         self._terminate(process)
 
     def _capture_loop(self, stop_event: threading.Event, recognize_mrz: bool) -> None:
@@ -280,6 +292,7 @@ class WebcamManager:
                                         }
                                         stop_event.set()
                                         self._condition.notify_all()
+                                self._notify()
                                 return
 
                             with self._condition:
@@ -456,4 +469,5 @@ class WebcamManager:
                 }
                 stop_event.set()
                 self._condition.notify_all()
+            self._notify()
             return

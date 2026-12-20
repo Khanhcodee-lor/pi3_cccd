@@ -1168,14 +1168,20 @@
       let message;
       if (state.photo_in_firebase) {
         kind = '';
-        message = 'Ảnh chân dung đã được lưu trong Firebase Storage.';
+        if (state.photo_storage === 'cloudinary') {
+          message = 'Ảnh chân dung đã được lưu an toàn trên Cloudinary.';
+        } else if (state.photo_storage === 'storage') {
+          message = 'Ảnh chân dung đã được lưu trong Firebase Storage.';
+        } else {
+          message = 'Ảnh chân dung đã được lưu trên Cloud Firestore (miễn phí).';
+        }
       } else if (state.can_verify_face === false) {
         kind = 'error';
         message = 'Chip không có ảnh DG2 đọc được nên chưa có ảnh chân dung để lưu lên Firebase.';
       } else {
         kind = 'warning';
         const reason = state.photo_upload_error ? ` Chi tiết: ${state.photo_upload_error}` : '';
-        message = `Ảnh hiện có trên Pi để xác thực, nhưng chưa lưu được lên Firebase Storage.${reason}`;
+        message = `Ảnh hiện có trên Pi để xác thực, nhưng chưa lưu được lên Firebase.${reason}`;
       }
       [photoStorageStatus, photoStorageStatusDialog].forEach((element) => {
         element.className = `photo-storage-status ${kind}`.trim();
@@ -1382,11 +1388,24 @@
       if (event.key === 'Escape' && !mrzCameraOverlay.hidden && cameraActive) stopMrzCamera();
     });
 
+    async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+      if (typeof AbortController === 'undefined') {
+        return fetch(url, options);
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        return await fetch(url, { ...options, signal: controller.signal });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     async function refreshCameraFrame() {
       if ((!cameraActive && !faceCameraActive) || cameraFrameBusy) return;
       cameraFrameBusy = true;
       try {
-        const response = await fetch(`/api/camera/frame?v=${Date.now()}`, { cache: 'no-store' });
+        const response = await fetchWithTimeout(`/api/camera/frame?v=${Date.now()}`, { cache: 'no-store' }, 2500);
         if (response.ok) {
           const nextUrl = URL.createObjectURL(await response.blob());
           const previousUrl = cameraFrameUrl;
@@ -1400,17 +1419,17 @@
           cameraImage.src = nextUrl;
         }
       } catch (_) {
-        // The camera may need a moment to produce its first frame.
+        // The camera may need a moment to produce its first frame or recover from a dropped Wi-Fi packet.
       } finally {
         cameraFrameBusy = false;
-        if (cameraActive || faceCameraActive) setTimeout(refreshCameraFrame, 45);
+        if (cameraActive || faceCameraActive) setTimeout(refreshCameraFrame, 100);
       }
     }
 
     async function pollCameraRecognition() {
       if (!cameraActive) return;
       try {
-        const response = await fetch('/api/camera/status', { cache: 'no-store' });
+        const response = await fetchWithTimeout('/api/camera/status', { cache: 'no-store' }, 4000);
         const state = await response.json();
         if (state.status === 'camera_done') {
           const continueAutomatically = automaticAccessFlow;
@@ -1538,7 +1557,7 @@
     async function pollFaceCameraReady() {
       if (!faceCameraActive) return;
       try {
-        const response = await fetch('/api/camera/status', { cache: 'no-store' });
+        const response = await fetchWithTimeout('/api/camera/status', { cache: 'no-store' }, 4000);
         const state = await response.json();
         if (state.status === 'camera_error' || state.status === 'camera_stopped') {
           faceCameraActive = false;
@@ -1585,12 +1604,12 @@
       clearFaceLandmarks();
       setStatus({ status: 'verifying_face', message: 'Camera Pi đang tự so khớp khuôn mặt với ảnh CCCD…' });
       try {
-        const response = await fetch('/api/face/verify', {
+        const response = await fetchWithTimeout('/api/face/verify', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
           body: '{}'
-        });
+        }, 12000);
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || 'Không xác thực được khuôn mặt.');
         if (payload.landmarks) showFaceLandmarks(payload.landmarks, Boolean(payload.matched));

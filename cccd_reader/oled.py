@@ -1,4 +1,4 @@
-"""Hiển thị IP, địa chỉ web và trạng thái cửa lên màn hình OLED I2C (SSD1306/SH1106)."""
+"""Hiển thị IP, web server, từng bước quy trình và trạng thái cửa lên OLED I2C."""
 
 from __future__ import annotations
 
@@ -35,6 +35,15 @@ class OledConfig:
     width: int
     height: int
     rotate: int
+
+
+@dataclass(frozen=True)
+class OledStepInfo:
+    active_step: int  # 1: MRZ, 2: NFC, 3: Face/Door, 4: Completed all
+    detail_line: str
+    door_line: str
+    door_open: bool
+    progress_percent: int | None = None
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -179,42 +188,113 @@ def _fit_text(draw: ImageDraw.ImageDraw, text: str, font, max_width: int) -> str
     return (trimmed + ellipsis) if trimmed else ""
 
 
-def describe_door_and_scan(scan_state: dict | None) -> tuple[str, str, bool]:
-    """Chuyển trạng thái ScanManager thành (dòng trạng thái, dòng cửa, cửa_đang_mở)."""
+def describe_step_status(
+    scan_state: dict | None,
+    camera_state: dict | None = None,
+) -> OledStepInfo:
+    """Chuyển trạng thái ScanManager + WebcamManager thành thông tin từng bước cho OLED."""
     state = scan_state or {}
+    cam = camera_state or {}
     status = str(state.get("status") or "idle")
+    cam_status = str(cam.get("status") or "camera_stopped")
+    cam_mode = cam.get("camera_mode")
     data = state.get("data") if isinstance(state.get("data"), dict) else {}
     full_name = str(data.get("full_name") or "").strip()
+    progress = state.get("progress") if isinstance(state.get("progress"), dict) else None
+    percent = None
+    if progress is not None and progress.get("percent") is not None:
+        try:
+            percent = max(0, min(100, int(progress["percent"])))
+        except (TypeError, ValueError):
+            percent = None
 
     if status == "opening_door":
-        return "Khớp mặt! Đang mở...", "CỬA: ĐANG MỞ!", True
+        return OledStepInfo(3, "B3: Khớp mặt -> Mở!", "CỬA: ĐANG MỞ!", True)
     if status == "door_opened":
-        label = full_name if full_name else "Hoàn tất mở cửa"
-        return label, "Cửa: ĐÃ ĐÓNG (Đã mở)", False
+        label = f"Xong: {full_name}" if full_name else "Hoàn tất 3/3 bước"
+        return OledStepInfo(4, label, "Cửa: ĐÃ MỞ XONG", False)
     if status == "face_matched":
-        return "Khớp mặt, lỗi servo", "Cửa: LỖI MỞ CỬA", False
+        return OledStepInfo(3, "B3: Khớp, lỗi servo", "Cửa: LỖI SERVO", False)
     if status == "verifying_face":
-        return "Đang so khớp mặt...", "Cửa: ĐANG ĐÓNG", False
+        return OledStepInfo(3, "B3: Đang soi mặt...", "Cửa: ĐANG ĐÓNG", False)
     if status == "face_mismatch":
-        return "Khuôn mặt chưa khớp", "Cửa: ĐANG ĐÓNG", False
+        return OledStepInfo(3, "B3: Mặt chưa khớp", "Cửa: ĐANG ĐÓNG", False)
     if status == "face_error":
-        return "Lỗi xác thực mặt", "Cửa: ĐANG ĐÓNG", False
-    if status == "waiting_for_card":
-        return "Chờ đặt thẻ CCCD...", "Cửa: ĐANG ĐÓNG", False
-    if status == "authenticating":
-        return "Đang xác thực BAC...", "Cửa: ĐANG ĐÓNG", False
-    if status == "reading_dg1":
-        return "Đang đọc MRZ...", "Cửa: ĐANG ĐÓNG", False
-    if status == "reading_dg2":
-        return "Đang đọc ảnh CCCD...", "Cửa: ĐANG ĐÓNG", False
-    if status == "saving_firebase":
-        return "Đang lưu Firebase...", "Cửa: ĐANG ĐÓNG", False
+        return OledStepInfo(3, "B3: Lỗi camera mặt", "Cửa: ĐANG ĐÓNG", False)
     if status == "done":
-        label = f"Thẻ: {full_name}" if full_name else "Đã đọc thẻ CCCD"
-        return label, "Cửa: ĐANG ĐÓNG", False
+        if state.get("can_verify_face") is False:
+            label = f"Xong: {full_name}" if full_name else "Đã lưu (ko ảnh)"
+            return OledStepInfo(4, label, "Cửa: ĐANG ĐÓNG", False)
+        if cam_status == "camera_scanning" and cam_mode == "face":
+            return OledStepInfo(3, "B3: Nhìn thẳng cam", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(3, "B3: Chờ soi mặt", "Cửa: ĐANG ĐÓNG", False)
+
+    if status == "waiting_for_card":
+        return OledStepInfo(2, "B2: Đặt thẻ lên NFC", "Cửa: ĐANG ĐÓNG", False)
+    if status == "authenticating":
+        return OledStepInfo(2, "B2: Xác thực BAC...", "Cửa: ĐANG ĐÓNG", False)
+    if status == "reading_dg1":
+        suffix = f" ({percent}%)" if percent is not None else "..."
+        return OledStepInfo(2, f"B2: Đọc MRZ{suffix}", "Cửa: ĐANG ĐÓNG", False, percent)
+    if status == "reading_dg2":
+        suffix = f" ({percent}%)" if percent is not None else "..."
+        return OledStepInfo(2, f"B2: Đọc ảnh{suffix}", "Cửa: ĐANG ĐÓNG", False, percent)
+    if status == "saving_firebase":
+        return OledStepInfo(2, "B2: Lưu Firebase...", "Cửa: ĐANG ĐÓNG", False, 100)
     if status == "error":
-        return "Lỗi đọc thẻ CCCD", "Cửa: ĐANG ĐÓNG", False
-    return "Sẵn sàng quét thẻ", "Cửa: ĐANG ĐÓNG", False
+        return OledStepInfo(2, "B2: Lỗi đọc thẻ!", "Cửa: ĐANG ĐÓNG", False)
+
+    if cam_status == "camera_scanning" and cam_mode == "mrz":
+        return OledStepInfo(1, "B1: Đưa mặt sau CCCD", "Cửa: ĐANG ĐÓNG", False)
+    return OledStepInfo(1, "B1: Nhập/quét MRZ", "Cửa: ĐANG ĐÓNG", False)
+
+
+def describe_door_and_scan(
+    scan_state: dict | None,
+    camera_state: dict | None = None,
+) -> tuple[str, str, bool]:
+    """Tương thích ngược: trả về (dòng bước hiện tại, dòng cửa, cửa_đang_mở)."""
+    info = describe_step_status(scan_state, camera_state)
+    return info.detail_line, info.door_line, info.door_open
+
+
+def _draw_stepper(
+    draw: ImageDraw.ImageDraw,
+    *,
+    width: int,
+    y: int,
+    height: int,
+    active_step: int,
+    font,
+    fmt: Callable[[str], str],
+) -> None:
+    steps = (
+        (1, "1.MRZ"),
+        (2, "2.NFC"),
+        (3, "3.MẶT"),
+    )
+    gap = 3
+    box_w = (width - gap * 2) // 3
+    for idx, (step_num, raw_label) in enumerate(steps):
+        x0 = idx * (box_w + gap)
+        x1 = x0 + box_w - 1 if idx < 2 else width - 1
+        y1 = y + height - 1
+
+        if active_step > step_num:
+            label = fmt(f"✓{step_num}")
+            draw.rectangle((x0, y, x1, y1), outline=1, fill=0)
+            text_x = x0 + max(2, int((x1 - x0 + 1 - _text_width(draw, label, font)) / 2))
+            draw.text((text_x, y + 1), label, font=font, fill=1)
+        elif active_step == step_num:
+            label = fmt(raw_label)
+            draw.rectangle((x0, y, x1, y1), outline=1, fill=1)
+            text_x = x0 + max(1, int((x1 - x0 + 1 - _text_width(draw, label, font)) / 2))
+            draw.text((text_x, y + 1), _fit_text(draw, label, font, x1 - x0 - 1), font=font, fill=0)
+        else:
+            label = fmt(raw_label)
+            draw.rectangle((x0, y, x1, y1), outline=1, fill=0)
+            text_x = x0 + max(1, int((x1 - x0 + 1 - _text_width(draw, label, font)) / 2))
+            draw.text((text_x, y + 1), _fit_text(draw, label, font, x1 - x0 - 1), font=font, fill=1)
 
 
 def render_status_image(
@@ -223,55 +303,69 @@ def render_status_image(
     port: int,
     web_running: bool,
     scan_state: dict | None,
+    camera_state: dict | None = None,
     width: int = 128,
     height: int = 64,
     ip_index: int = 0,
 ) -> Image.Image:
-    """Vẽ khung hình monochrome hiển thị IP, web server và trạng thái cửa."""
+    """Vẽ khung hình monochrome hiển thị IP:Port, thanh 3 bước và trạng thái cửa."""
     image = Image.new("1", (width, height), 0)
     draw = ImageDraw.Draw(image)
 
     font_size = 10 if height >= 64 else 8
     font, unicode_ok = _load_font(font_size)
+    step_font, step_unicode_ok = _load_font(9 if height >= 64 else 8)
 
     def fmt(text: str) -> str:
         return text if unicode_ok else _to_ascii(text)
 
-    if ips:
+    def fmt_step(text: str) -> str:
+        return text if step_unicode_ok else _to_ascii(text)
+
+    if not web_running:
+        header_line = fmt("Web: ĐÃ TẮT")
+    elif ips:
         iface, ip = ips[ip_index % len(ips)]
         prefix = _iface_label(iface)
-        ip_line = fmt(f"{prefix}: {ip}")
-        if not web_running:
-            web_line = fmt("Web: ĐÃ TẮT")
-        else:
-            full_url = f"Web: http://{ip}:{port}"
-            if _text_width(draw, full_url, font) <= width - 2:
-                web_line = full_url
-            else:
-                web_line = f"Web: {ip}:{port}"
+        with_prefix = fmt(f"{prefix} {ip}:{port}")
+        header_line = with_prefix if _text_width(draw, with_prefix, font) <= width - 2 else f"{ip}:{port}"
     else:
-        ip_line = fmt("IP: Chưa có mạng")
-        web_line = fmt(f"Web: :{port}" if web_running else "Web: ĐÃ TẮT")
+        header_line = fmt(f"Chưa có IP (:{port})")
 
-    status_line, door_line, door_open = describe_door_and_scan(scan_state)
-    status_line = fmt(status_line)
-    door_line = fmt(door_line)
+    step_info = describe_step_status(scan_state, camera_state)
+    detail_line = fmt(step_info.detail_line)
+    door_line = fmt(step_info.door_line)
 
     if height >= 64:
-        draw.text((1, 1), _fit_text(draw, ip_line, font, width - 2), font=font, fill=1)
-        draw.text((1, 16), _fit_text(draw, web_line, font, width - 2), font=font, fill=1)
-        draw.line((0, 30, width - 1, 30), fill=1)
-        draw.text((1, 33), _fit_text(draw, status_line, font, width - 2), font=font, fill=1)
-        if door_open:
-            draw.rectangle((0, 48, width - 1, height - 1), fill=1)
-            draw.text((2, 50), _fit_text(draw, door_line, font, width - 4), font=font, fill=0)
+        draw.text((1, 0), _fit_text(draw, header_line, font, width - 2), font=font, fill=1)
+        _draw_stepper(
+            draw,
+            width=width,
+            y=14,
+            height=13,
+            active_step=step_info.active_step,
+            font=step_font,
+            fmt=fmt_step,
+        )
+        draw.text((1, 31), _fit_text(draw, detail_line, font, width - 2), font=font, fill=1)
+        if step_info.progress_percent is not None:
+            fill_w = int((width - 2) * step_info.progress_percent / 100)
+            draw.rectangle((0, 44, width - 1, 46), outline=1, fill=0)
+            if fill_w > 0:
+                draw.rectangle((1, 44, 1 + fill_w, 46), fill=1)
+        else:
+            draw.line((0, 45, width - 1, 45), fill=1)
+
+        if step_info.door_open:
+            draw.rectangle((0, 49, width - 1, height - 1), fill=1)
+            text_x = max(2, int((width - _text_width(draw, door_line, font)) / 2))
+            draw.text((text_x, 51), _fit_text(draw, door_line, font, width - 4), font=font, fill=0)
         else:
             draw.text((1, 50), _fit_text(draw, door_line, font, width - 2), font=font, fill=1)
     else:
-        compact_web = fmt(f"{ips[ip_index % len(ips)][1]}:{port}" if (ips and web_running) else web_line)
-        draw.text((1, 0), _fit_text(draw, compact_web, font, width - 2), font=font, fill=1)
-        draw.text((1, 11), _fit_text(draw, status_line, font, width - 2), font=font, fill=1)
-        if door_open:
+        draw.text((1, 0), _fit_text(draw, header_line, font, width - 2), font=font, fill=1)
+        draw.text((1, 11), _fit_text(draw, detail_line, font, width - 2), font=font, fill=1)
+        if step_info.door_open:
             draw.rectangle((0, 22, width - 1, height - 1), fill=1)
             draw.text((2, 22), _fit_text(draw, door_line, font, width - 4), font=font, fill=0)
         else:
@@ -418,18 +512,20 @@ class LinuxI2COled:
 
 
 class OledManager:
-    """Luồng nền cập nhật IP, URL web và trạng thái cửa lên OLED."""
+    """Luồng nền cập nhật IP, URL web, tiến trình 3 bước và trạng thái cửa lên OLED."""
 
     def __init__(
         self,
         *,
         port: int,
         get_scan_state: Callable[[], dict],
+        get_camera_state: Callable[[], dict] | None = None,
         config: OledConfig | None = None,
         refresh_interval: float = 3.0,
     ):
         self.port = port
         self._get_scan_state = get_scan_state
+        self._get_camera_state = get_camera_state
         self._config = config or load_oled_config()
         self._refresh_interval = refresh_interval
         self._wakeup = threading.Event()
@@ -468,11 +564,13 @@ class OledManager:
             self._last_ip_cycle = now
         elif len(ips) <= 1:
             self._ip_tick = 0
+        camera_state = self._get_camera_state() if self._get_camera_state is not None else None
         return render_status_image(
             ips=ips,
             port=self.port,
             web_running=self._web_running,
             scan_state=self._get_scan_state(),
+            camera_state=camera_state,
             width=self._config.width,
             height=self._config.height,
             ip_index=self._ip_tick,

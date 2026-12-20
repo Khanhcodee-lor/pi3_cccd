@@ -26,7 +26,8 @@ def _apply_camera_controls(camera) -> None:
         "Brightness": 0.05,
         "Contrast": 1.15,
         "Sharpness": 1.3,
-        "FrameDurationLimits": (25000, 50000),
+        # Giữ ~8-12.5 fps để Pi 3 không quá tải CPU/điện áp khi vừa stream vừa chạy model AI.
+        "FrameDurationLimits": (80000, 125000),
     }
     controls = {key: value for key, value in desired.items() if key in available}
     if controls:
