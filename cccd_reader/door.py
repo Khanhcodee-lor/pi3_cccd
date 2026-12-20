@@ -32,12 +32,153 @@ def _load_servo_settings() -> tuple[float, float, float, float, float, float]:
     return closed_angle, open_angle, min_angle, max_angle, min_pulse_width, max_pulse_width
 
 
-def _import_angular_servo():
+def _angle_to_pulse_us(
+    angle: float,
+    *,
+    min_angle: float,
+    max_angle: float,
+    min_pulse_width: float,
+    max_pulse_width: float,
+) -> int:
+    ratio = (angle - min_angle) / (max_angle - min_angle)
+    pulse_s = min_pulse_width + ratio * (max_pulse_width - min_pulse_width)
+    pulse_us = round(pulse_s * 1_000_000)
+    return max(500, min(2500, pulse_us))
+
+
+class _LgpioServo:
+    """Điều khiển servo theo từng microsecond bằng lgpio.tx_servo (tránh làm tròn 18° của gpiozero)."""
+
+    def __init__(
+        self,
+        pin: int,
+        *,
+        initial_angle: float | None,
+        min_angle: float,
+        max_angle: float,
+        min_pulse_width: float,
+        max_pulse_width: float,
+    ):
+        import lgpio
+
+        self._lgpio = lgpio
+        self.pin = pin
+        self.min_angle = min_angle
+        self.max_angle = max_angle
+        self.min_pulse_width = min_pulse_width
+        self.max_pulse_width = max_pulse_width
+        self._handle: int | None = None
+        self._claimed = False
+        self._angle: float | None = None
+        self.last_pulse_us: int = 0
+        self._initial_angle = initial_angle
+
+    def __enter__(self) -> "_LgpioServo":
+        last_exc: Exception | None = None
+        for chip in (0, 4):
+            try:
+                handle = self._lgpio.gpiochip_open(chip)
+            except Exception as exc:
+                last_exc = exc
+                continue
+            try:
+                self._lgpio.gpio_claim_output(handle, self.pin, 0)
+                self._handle = handle
+                self._claimed = True
+                break
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    self._lgpio.gpiochip_close(handle)
+                except Exception:
+                    pass
+        if self._handle is None:
+            raise RuntimeError(f"Không mở được GPIO BCM {self.pin} qua lgpio: {last_exc}")
+
+        if self._initial_angle is not None:
+            self.angle = self._initial_angle
+        return self
+
+    def __exit__(self, *args) -> None:
+        if self._handle is not None:
+            if self._claimed:
+                try:
+                    self._lgpio.tx_servo(self._handle, self.pin, 0, 50)
+                except Exception:
+                    pass
+                try:
+                    self._lgpio.gpio_free(self._handle, self.pin)
+                except Exception:
+                    pass
+            try:
+                self._lgpio.gpiochip_close(self._handle)
+            except Exception:
+                pass
+            self._handle = None
+            self._claimed = False
+
+    @property
+    def angle(self) -> float | None:
+        return self._angle
+
+    @angle.setter
+    def angle(self, value: float | None) -> None:
+        if self._handle is None:
+            raise RuntimeError("Servo chưa được mở.")
+        if value is None:
+            self._lgpio.tx_servo(self._handle, self.pin, 0, 50)
+            self._angle = None
+            self.last_pulse_us = 0
+            return
+        pulse_us = _angle_to_pulse_us(
+            float(value),
+            min_angle=self.min_angle,
+            max_angle=self.max_angle,
+            min_pulse_width=self.min_pulse_width,
+            max_pulse_width=self.max_pulse_width,
+        )
+        self._lgpio.tx_servo(self._handle, self.pin, pulse_us, 50)
+        self._angle = float(value)
+        self.last_pulse_us = pulse_us
+
+
+def _open_servo(
+    pin: int,
+    *,
+    initial_angle: float | None,
+    min_angle: float,
+    max_angle: float,
+    min_pulse_width: float,
+    max_pulse_width: float,
+):
+    pin_factory = os.environ.get("GPIOZERO_PIN_FACTORY", "").strip().lower()
+    if not pin_factory or pin_factory == "lgpio":
+        try:
+            import lgpio  # noqa: F401
+        except ImportError:
+            pass
+        else:
+            return _LgpioServo(
+                pin,
+                initial_angle=initial_angle,
+                min_angle=min_angle,
+                max_angle=max_angle,
+                min_pulse_width=min_pulse_width,
+                max_pulse_width=max_pulse_width,
+            )
+
     try:
         from gpiozero import AngularServo
     except ImportError as exc:
-        raise RuntimeError("Chưa cài gpiozero. Chạy pip install -r requirements.txt.") from exc
-    return AngularServo
+        raise RuntimeError("Chưa cài lgpio/gpiozero. Chạy pip install -r requirements.txt.") from exc
+    return AngularServo(
+        pin,
+        initial_angle=initial_angle,
+        min_angle=min_angle,
+        max_angle=max_angle,
+        min_pulse_width=min_pulse_width,
+        max_pulse_width=max_pulse_width,
+    )
 
 
 def unlock_door() -> str:
@@ -82,10 +223,9 @@ def unlock_door() -> str:
 
 def _move_servo(pin: int, duration: float) -> None:
     closed_angle, open_angle, min_angle, max_angle, min_pulse_width, max_pulse_width = _load_servo_settings()
-    AngularServo = _import_angular_servo()
 
     try:
-        with AngularServo(
+        with _open_servo(
             pin,
             initial_angle=closed_angle,
             min_angle=min_angle,
@@ -161,6 +301,11 @@ def _read_keypress() -> str:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
 
 
+def _pulse_hint(servo) -> str:
+    pulse_us = getattr(servo, "last_pulse_us", 0)
+    return f" [{pulse_us}µs]" if pulse_us else ""
+
+
 def _run_jog_mode(
     servo,
     *,
@@ -191,7 +336,7 @@ def _run_jog_mode(
     def render_line(note: str = "") -> None:
         extra = f" | {note}" if note else ""
         sys.stdout.write(
-            f"\rGóc: {current:6.1f}°  (Đóng={last_closed:g}° | Mở={last_open:g}°){extra}   "
+            f"\rGóc: {current:6.1f}°{_pulse_hint(servo)}  (Đóng={last_closed:g}° | Mở={last_open:g}°){extra}   "
         )
         sys.stdout.flush()
 
@@ -266,7 +411,7 @@ def _run_sweep(
     while (delta > 0 and angle <= end + 1e-9) or (delta < 0 and angle >= end - 1e-9):
         clamped = _clamp_angle(angle, min_angle, max_angle)
         servo.angle = clamped
-        print(f"  Góc hiện tại: {clamped:g}°", flush=True)
+        print(f"  Góc hiện tại: {clamped:g}°{_pulse_hint(servo)}", flush=True)
         time.sleep(delay)
         angle += delta
     print("Hoàn tất quét góc.")
@@ -309,7 +454,6 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--step phải lớn hơn 0.")
 
     try:
-        AngularServo = _import_angular_servo()
         initial = args.angle if args.angle is not None else None
         if initial is not None:
             _validate_angle(initial, args.min_angle, args.max_angle)
@@ -320,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        with AngularServo(
+        with _open_servo(
             args.pin,
             initial_angle=initial,
             min_angle=args.min_angle,
@@ -357,8 +501,8 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.angle is not None:
-                print(f"GPIO BCM {args.pin}: quay servo tới góc {args.angle:g}°…")
                 servo.angle = args.angle
+                print(f"GPIO BCM {args.pin}: quay servo tới góc {args.angle:g}°{_pulse_hint(servo)}…")
                 if args.hold <= 0:
                     print("Đang giữ góc. Nhấn Ctrl+C để dừng.")
                     while True:
@@ -385,7 +529,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"Chế độ căn góc servo trực tiếp (GPIO BCM {args.pin}, phạm vi {args.min_angle:g}°..{args.max_angle:g}°)."
             )
             print(
-                "Nhập số góc (vd: 0, 45), `+5`/`-1` để nhích, `j` dùng phím mũi tên live, "
+                "Nhập số góc (vd: 0, 45), `+5` để nhích, `j` dùng phím mũi tên live, "
                 "`closed <góc>`/`open <góc>`, `cycle`, `off`, `q` để thoát."
             )
             current_angle = args.closed
@@ -442,10 +586,7 @@ def main(argv: list[str] | None = None) -> int:
                         last_closed = val
                     else:
                         last_open = val
-                    print(f"Đã đặt {parts[0].lower()} = {val:g}°")
-                    continue
-                if raw[0] in {"+", "-"} and len(raw) > 1 and not raw[1:].replace(".", "", 1).isdigit():
-                    print(f"Lệnh/góc không hợp lệ ({raw}).")
+                    print(f"Đã đặt {parts[0].lower()} = {val:g}°{_pulse_hint(servo)}")
                     continue
                 if raw.startswith("+"):
                     try:
@@ -456,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
                         continue
                     servo.angle = angle
                     current_angle = angle
-                    print(f"Nhích +{delta:g}° -> {angle:g}°")
+                    print(f"Nhích +{delta:g}° -> {angle:g}°{_pulse_hint(servo)}")
                     continue
                 try:
                     angle = float(raw)
@@ -466,7 +607,7 @@ def main(argv: list[str] | None = None) -> int:
                     continue
                 servo.angle = angle
                 current_angle = angle
-                print(f"Đã quay tới {angle:g}°")
+                print(f"Đã quay tới {angle:g}°{_pulse_hint(servo)}")
             _print_env_hint(args.pin, last_closed, last_open, args.duration)
             return 0
     except KeyboardInterrupt:
