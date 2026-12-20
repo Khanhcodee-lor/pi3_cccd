@@ -157,6 +157,19 @@ cd ~/p3_cccd
 
 Bài kiểm tra xác nhận đầu đọc, chọn được ứng dụng eMRTD và nhận phản hồi từ thẻ. Nó không xác thực BAC hay đọc dữ liệu cá nhân.
 
+## Căn góc quay servo trên dòng lệnh
+
+```bash
+cd ~/p3_cccd
+# Chế độ nhập góc trực tiếp để thử khớp với mô hình cửa:
+.venv/bin/python -m cccd_reader.door --pin 18
+# Hoặc quay thử nhanh một góc / một chu kỳ mở-đóng:
+.venv/bin/python -m cccd_reader.door --pin 18 --angle 45
+.venv/bin/python -m cccd_reader.door --pin 18 --cycle --closed 0 --open 90 --duration 3
+```
+
+Sau khi tìm được hai góc chuẩn, ghi `CCCD_DOOR_GPIO_PIN`, `CCCD_DOOR_SERVO_CLOSED_ANGLE`, `CCCD_DOOR_SERVO_OPEN_ANGLE` vào `~/.config/p3_cccd/web.env` rồi khởi động lại `cccd-web.service`.
+
 ## Tự cập nhật Pi khi push lên GitHub
 
 Workflow `.github/workflows/deploy-pi.yml` chạy trên Raspberry Pi mỗi khi có push vào nhánh `main`. Pi cần đang bật và runner cần đang hoạt động; không cần mở cổng trên router. Workflow đồng bộ mã vào `/home/khanh/p3_cccd`, giữ nguyên `.venv/` và `output/`. Nếu user service `cccd-web` đã cài, workflow cũng khởi động lại web server sau khi đồng bộ.
