@@ -161,9 +161,12 @@ Bài kiểm tra xác nhận đầu đọc, chọn được ứng dụng eMRTD v�
 
 ```bash
 cd ~/p3_cccd
-# Chế độ nhập góc trực tiếp để thử khớp với mô hình cửa:
+# Nhích từng 1° bằng phím mũi tên / +/- trực tiếp (khuyên dùng):
+.venv/bin/python -m cccd_reader.door --pin 18 --jog
+# Hoặc quét tự động từng 1° từ 0° đến 90°:
+.venv/bin/python -m cccd_reader.door --pin 18 --sweep 0 90 --step 1 --delay 0.15
+# Hoặc vào chế độ nhập góc / chạy thử 1 góc / 1 chu kỳ:
 .venv/bin/python -m cccd_reader.door --pin 18
-# Hoặc quay thử nhanh một góc / một chu kỳ mở-đóng:
 .venv/bin/python -m cccd_reader.door --pin 18 --angle 45
 .venv/bin/python -m cccd_reader.door --pin 18 --cycle --closed 0 --open 90 --duration 3
 ```

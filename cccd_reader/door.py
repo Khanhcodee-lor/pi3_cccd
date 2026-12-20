@@ -1,10 +1,12 @@
-"""Điều khiển và kiểm tra servo/relay mở cửa qua GPIO BCM trên Raspberry Pi."""
+"""Điều khiển và căn góc quay servo/relay mở cửa qua GPIO BCM trên Raspberry Pi."""
 
 from __future__ import annotations
 
 import argparse
 import os
 from pathlib import Path
+import select
+import sys
 import time
 
 _DEFAULT_ENV_FILE = Path.home() / ".config" / "p3_cccd" / "web.env"
@@ -122,6 +124,10 @@ def _validate_angle(angle: float, min_angle: float, max_angle: float) -> None:
         raise ValueError(f"Góc {angle:g} nằm ngoài khoảng {min_angle:g}..{max_angle:g}.")
 
 
+def _clamp_angle(angle: float, min_angle: float, max_angle: float) -> float:
+    return max(min_angle, min(max_angle, round(angle, 2)))
+
+
 def _print_env_hint(pin: int, closed_angle: float, open_angle: float, duration: float) -> None:
     print("\nCấu hình gợi ý cho ~/.config/p3_cccd/web.env:")
     print("CCCD_DOOR_ACTUATOR=servo")
@@ -129,6 +135,141 @@ def _print_env_hint(pin: int, closed_angle: float, open_angle: float, duration: 
     print(f"CCCD_DOOR_SERVO_CLOSED_ANGLE={closed_angle:g}")
     print(f"CCCD_DOOR_SERVO_OPEN_ANGLE={open_angle:g}")
     print(f"CCCD_DOOR_UNLOCK_SECONDS={duration:g}")
+
+
+def _read_keypress() -> str:
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    try:
+        tty.setcbreak(fd)
+        ch = sys.stdin.read(1)
+        if ch == "\x1b":
+            ready, _, _ = select.select([fd], [], [], 0.05)
+            if ready:
+                nxt = sys.stdin.read(1)
+                if nxt == "[":
+                    ready2, _, _ = select.select([fd], [], [], 0.05)
+                    if ready2:
+                        code = sys.stdin.read(1)
+                        return {"A": "UP", "B": "DOWN", "C": "RIGHT", "D": "LEFT"}.get(code, "ESC")
+            return "ESC"
+        return ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+
+def _run_jog_mode(
+    servo,
+    *,
+    pin: int,
+    start_angle: float,
+    step: float,
+    min_angle: float,
+    max_angle: float,
+    closed_angle: float,
+    open_angle: float,
+    duration: float,
+) -> tuple[float, float]:
+    if not sys.stdin.isatty():
+        raise RuntimeError("Chế độ --jog cần chạy trong terminal tương tác (TTY).")
+
+    current = _clamp_angle(start_angle, min_angle, max_angle)
+    servo.angle = current
+    last_closed = closed_angle
+    last_open = open_angle
+    coarse = max(step * 5.0, 5.0)
+
+    print(f"\nChế độ nhích từng góc LIVE (GPIO BCM {pin}, bước nhỏ {step:g}°, bước lớn {coarse:g}°):")
+    print("  [→ / d / +] Tăng 1 bước    [← / a / -] Giảm 1 bước")
+    print(f"  [↑ / w]     Tăng {coarse:g}°       [↓ / s]     Giảm {coarse:g}°")
+    print("  [0] Về 0°   [c] Lưu góc ĐÓNG   [o] Lưu góc MỞ   [t] Chạy thử mở-đóng")
+    print("  [r] Thả PWM [q] Thoát & in cấu hình web.env\n")
+
+    def render_line(note: str = "") -> None:
+        extra = f" | {note}" if note else ""
+        sys.stdout.write(
+            f"\rGóc: {current:6.1f}°  (Đóng={last_closed:g}° | Mở={last_open:g}°){extra}   "
+        )
+        sys.stdout.flush()
+
+    render_line()
+    while True:
+        key = _read_keypress()
+        if key in {"q", "Q", "\x03", "\x04"}:
+            print()
+            return last_closed, last_open
+        if key in {"RIGHT", "d", "D", "+", "="}:
+            current = _clamp_angle(current + step, min_angle, max_angle)
+            servo.angle = current
+            render_line()
+        elif key in {"LEFT", "a", "A", "-", "_"}:
+            current = _clamp_angle(current - step, min_angle, max_angle)
+            servo.angle = current
+            render_line()
+        elif key in {"UP", "w", "W"}:
+            current = _clamp_angle(current + coarse, min_angle, max_angle)
+            servo.angle = current
+            render_line()
+        elif key in {"DOWN", "s", "S"}:
+            current = _clamp_angle(current - coarse, min_angle, max_angle)
+            servo.angle = current
+            render_line()
+        elif key == "0":
+            current = _clamp_angle(0.0, min_angle, max_angle)
+            servo.angle = current
+            render_line("Về 0°")
+        elif key in {"c", "C"}:
+            last_closed = current
+            render_line(f"Đã lưu ĐÓNG={last_closed:g}°")
+        elif key in {"o", "O"}:
+            last_open = current
+            render_line(f"Đã lưu MỞ={last_open:g}°")
+        elif key in {"r", "R"}:
+            servo.angle = None
+            render_line("Đã thả PWM")
+        elif key in {"t", "T"}:
+            render_line(f"Đang thử {last_closed:g}° -> {last_open:g}°...")
+            servo.angle = last_closed
+            time.sleep(0.5)
+            servo.angle = last_open
+            time.sleep(duration)
+            servo.angle = last_closed
+            time.sleep(0.5)
+            current = last_closed
+            render_line("Xong chu kỳ")
+
+
+def _run_sweep(
+    servo,
+    *,
+    pin: int,
+    start: float,
+    end: float,
+    step: float,
+    delay: float,
+    min_angle: float,
+    max_angle: float,
+) -> None:
+    _validate_angle(start, min_angle, max_angle)
+    _validate_angle(end, min_angle, max_angle)
+    if step <= 0:
+        raise ValueError("--step phải lớn hơn 0.")
+    if delay < 0:
+        raise ValueError("--delay không được âm.")
+
+    delta = step if end >= start else -step
+    print(f"GPIO BCM {pin}: quét từng bước {delta:+g}° từ {start:g}° tới {end:g}° (nghỉ {delay:g}s/bước)...")
+    angle = start
+    while (delta > 0 and angle <= end + 1e-9) or (delta < 0 and angle >= end - 1e-9):
+        clamped = _clamp_angle(angle, min_angle, max_angle)
+        servo.angle = clamped
+        print(f"  Góc hiện tại: {clamped:g}°", flush=True)
+        time.sleep(delay)
+        angle += delta
+    print("Hoàn tất quét góc.")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,6 +285,10 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Kiểm tra và căn góc quay servo trên Raspberry Pi")
     parser.add_argument("--pin", type=int, default=default_pin, help=f"Chân GPIO BCM (mặc định {default_pin})")
+    parser.add_argument("--jog", action="store_true", help="Nhích từng độ bằng phím mũi tên / +/- (live)")
+    parser.add_argument("--sweep", nargs=2, type=float, metavar=("START", "END"), help="Quét từng bước từ START tới END độ")
+    parser.add_argument("--step", type=float, default=1.0, help="Bước nhảy góc khi dùng --jog hoặc --sweep (mặc định 1°)")
+    parser.add_argument("--delay", type=float, default=0.15, help="Thời gian dừng mỗi bước khi --sweep (giây, mặc định 0.15)")
     parser.add_argument("--angle", type=float, help="Quay thử tới một góc cụ thể rồi giữ")
     parser.add_argument("--hold", type=float, default=2.0, help="Số giây giữ khi chạy --angle (0 = giữ tới Ctrl+C)")
     parser.add_argument("--cycle", action="store_true", help="Chạy thử 1 chu kỳ mở rồi đóng như khi quét thẻ")
@@ -160,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--min-angle phải nhỏ hơn --max-angle.")
     if args.min_pulse <= 0 or args.max_pulse <= args.min_pulse:
         parser.error("Pulse width không hợp lệ.")
+    if args.step <= 0:
+        parser.error("--step phải lớn hơn 0.")
 
     try:
         AngularServo = _import_angular_servo()
@@ -181,6 +328,34 @@ def main(argv: list[str] | None = None) -> int:
             min_pulse_width=args.min_pulse,
             max_pulse_width=args.max_pulse,
         ) as servo:
+            if args.jog:
+                last_closed, last_open = _run_jog_mode(
+                    servo,
+                    pin=args.pin,
+                    start_angle=args.closed,
+                    step=args.step,
+                    min_angle=args.min_angle,
+                    max_angle=args.max_angle,
+                    closed_angle=args.closed,
+                    open_angle=args.open_angle,
+                    duration=args.duration,
+                )
+                _print_env_hint(args.pin, last_closed, last_open, args.duration)
+                return 0
+
+            if args.sweep is not None:
+                _run_sweep(
+                    servo,
+                    pin=args.pin,
+                    start=args.sweep[0],
+                    end=args.sweep[1],
+                    step=args.step,
+                    delay=args.delay,
+                    min_angle=args.min_angle,
+                    max_angle=args.max_angle,
+                )
+                return 0
+
             if args.angle is not None:
                 print(f"GPIO BCM {args.pin}: quay servo tới góc {args.angle:g}°…")
                 servo.angle = args.angle
@@ -209,7 +384,11 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"Chế độ căn góc servo trực tiếp (GPIO BCM {args.pin}, phạm vi {args.min_angle:g}°..{args.max_angle:g}°)."
             )
-            print("Nhập số góc (vd: 0, 45, 90, -45), gõ `cycle` để thử đóng->mở->đóng, `off` để thả PWM, `q` để thoát.")
+            print(
+                "Nhập số góc (vd: 0, 45), `+5`/`-1` để nhích, `j` dùng phím mũi tên live, "
+                "`closed <góc>`/`open <góc>`, `cycle`, `off`, `q` để thoát."
+            )
+            current_angle = args.closed
             last_closed = args.closed
             last_open = args.open_angle
             while True:
@@ -222,6 +401,19 @@ def main(argv: list[str] | None = None) -> int:
                 lowered = raw.lower()
                 if lowered in {"q", "quit", "exit"}:
                     break
+                if lowered in {"j", "jog"}:
+                    last_closed, last_open = _run_jog_mode(
+                        servo,
+                        pin=args.pin,
+                        start_angle=current_angle,
+                        step=args.step,
+                        min_angle=args.min_angle,
+                        max_angle=args.max_angle,
+                        closed_angle=last_closed,
+                        open_angle=last_open,
+                        duration=args.duration,
+                    )
+                    continue
                 if lowered == "off":
                     servo.angle = None
                     print("Đã thả xung PWM (servo thả lỏng).")
@@ -234,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
                     time.sleep(args.duration)
                     servo.angle = last_closed
                     time.sleep(0.6)
+                    current_angle = last_closed
                     continue
                 parts = raw.split()
                 if parts[0].lower() in {"closed", "open"} and len(parts) == 2:
@@ -244,19 +437,35 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"Góc không hợp lệ: {exc}")
                         continue
                     servo.angle = val
+                    current_angle = val
                     if parts[0].lower() == "closed":
                         last_closed = val
                     else:
                         last_open = val
                     print(f"Đã đặt {parts[0].lower()} = {val:g}°")
                     continue
+                if raw[0] in {"+", "-"} and len(raw) > 1 and not raw[1:].replace(".", "", 1).isdigit():
+                    print(f"Lệnh/góc không hợp lệ ({raw}).")
+                    continue
+                if raw.startswith("+"):
+                    try:
+                        delta = float(raw[1:])
+                        angle = _clamp_angle(current_angle + delta, args.min_angle, args.max_angle)
+                    except ValueError as exc:
+                        print(f"Góc không hợp lệ: {exc}")
+                        continue
+                    servo.angle = angle
+                    current_angle = angle
+                    print(f"Nhích +{delta:g}° -> {angle:g}°")
+                    continue
                 try:
                     angle = float(raw)
                     _validate_angle(angle, args.min_angle, args.max_angle)
                 except ValueError as exc:
-                    print(f"Lệnh/góc không hợp lệ ({exc}). Nhập số góc hoặc `cycle` / `off` / `q`.")
+                    print(f"Lệnh/góc không hợp lệ ({exc}). Nhập số góc, `j` (phím mũi tên), `cycle`, `off`, `q`.")
                     continue
                 servo.angle = angle
+                current_angle = angle
                 print(f"Đã quay tới {angle:g}°")
             _print_env_hint(args.pin, last_closed, last_open, args.duration)
             return 0
