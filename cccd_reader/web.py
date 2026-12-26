@@ -35,10 +35,86 @@ RUNNING_STATES = {
 }
 
 
-class ScanManager:
-    def __init__(self, on_change: Callable[[], None] | None = None):
+class DoorController:
+    """Quản lý mở cửa có hẹn giờ tự đóng (mặc định 60s) và đóng ngay qua web."""
+
+    def __init__(self, on_change: Callable[..., None] | None = None):
         self._lock = threading.Lock()
         self._on_change = on_change
+        self._is_open = False
+        self._closes_at: float | None = None
+        self._duration: float | None = None
+        self._timer: threading.Timer | None = None
+
+    def set_on_change(self, on_change: Callable[..., None] | None) -> None:
+        self._on_change = on_change
+
+    def _cancel_timer_locked(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+    def status(self) -> dict[str, object]:
+        with self._lock:
+            remaining = 0
+            if self._is_open and self._closes_at is not None:
+                remaining = max(0, int(round(self._closes_at - time.monotonic())))
+            return {
+                "door_is_open": self._is_open,
+                "door_remaining_seconds": remaining,
+            }
+
+    def open(self) -> tuple[str, float]:
+        from .door import open_door
+
+        with self._lock:
+            self._cancel_timer_locked()
+            actuator, duration = open_door()
+            self._is_open = True
+            self._duration = duration
+            self._closes_at = time.monotonic() + duration
+            timer = threading.Timer(duration, self._auto_close)
+            timer.daemon = True
+            self._timer = timer
+            timer.start()
+        if self._on_change is not None:
+            self._on_change()
+        return actuator, duration
+
+    def _auto_close(self) -> None:
+        try:
+            self.close(auto=True)
+        except Exception as exc:
+            print(f"Không tự đóng được cửa sau khi hết giờ: {exc}", file=sys.stderr)
+
+    def close(self, *, auto: bool = False) -> tuple[str, float | None]:
+        from .door import close_door
+
+        with self._lock:
+            self._cancel_timer_locked()
+            prev_duration = self._duration
+            actuator = close_door()
+            self._is_open = False
+            self._closes_at = None
+            self._duration = None
+        if self._on_change is not None:
+            self._on_change(auto=auto, duration=prev_duration)
+        return actuator, prev_duration
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._cancel_timer_locked()
+
+
+class ScanManager:
+    def __init__(
+        self,
+        on_change: Callable[[], None] | None = None,
+        get_door_state: Callable[[], dict[str, object]] | None = None,
+    ):
+        self._lock = threading.Lock()
+        self._on_change = on_change
+        self._get_door_state = get_door_state
         self._photo_path: Path | None = None
         self._record_id: str | None = None
         self._scan_finished_at: float | None = None
@@ -53,13 +129,19 @@ class ScanManager:
     def set_on_change(self, on_change: Callable[[], None] | None) -> None:
         self._on_change = on_change
 
+    def set_door_state_provider(self, provider: Callable[[], dict[str, object]] | None) -> None:
+        self._get_door_state = provider
+
     def _notify(self) -> None:
         if self._on_change is not None:
             self._on_change()
 
     def snapshot(self) -> dict:
         with self._lock:
-            return deepcopy(self._state)
+            snap = deepcopy(self._state)
+        if self._get_door_state is not None:
+            snap.update(self._get_door_state())
+        return snap
 
     def start(self, mrz_key_info: str) -> tuple[bool, str]:
         key = "".join((mrz_key_info or "").split()).upper()
@@ -177,7 +259,7 @@ class ScanManager:
 
     def begin_face_verification(self) -> Path:
         with self._lock:
-            if self._state["status"] == "door_opened":
+            if self._state["status"] in {"door_opened", "door_closed"}:
                 raise RuntimeError("Cửa đã mở cho CCCD này. Quét thẻ mới để bắt đầu lượt khác.")
             if self._face_verifying:
                 raise RuntimeError("Đang xác thực khuôn mặt. Hãy đợi lượt đó kết thúc.")
@@ -228,6 +310,21 @@ class ScanManager:
                 "progress": None,
                 "face_score": score,
             }
+        self._notify()
+
+    def mark_door_closed(self, *, auto: bool = False, duration: float | None = None) -> None:
+        with self._lock:
+            if self._state["status"] == "door_opened":
+                if auto:
+                    sec_text = f" {int(round(duration))} giây" if duration else ""
+                    msg = f"Đã hết{sec_text}, cửa đã tự đóng lại."
+                else:
+                    msg = "Đã đóng cửa qua web."
+                self._state = {
+                    **self._state,
+                    "status": "door_closed",
+                    "message": msg,
+                }
         self._notify()
 
 
@@ -479,9 +576,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 match_message = f"Khuôn mặt đã khớp (điểm {score:.3f})."
                 self.server.scan_manager.set_face_opening(f"{match_message} Đang kích hoạt chốt cửa…", score)
                 try:
-                    from .door import unlock_door
-
-                    actuator = unlock_door()
+                    actuator, duration = self.server.door_controller.open()
                 except Exception as exc:
                     message = f"{match_message} Chưa mở được cửa: {exc}"
                     self.server.scan_manager.finish_face_verification(
@@ -500,7 +595,11 @@ class WebHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-                message = f"{match_message} Đã điều khiển {actuator} mở cửa."
+                seconds_text = int(round(duration))
+                message = (
+                    f"{match_message} Đã điều khiển {actuator} mở cửa "
+                    f"(tự đóng sau {seconds_text} giây)."
+                )
                 self.server.scan_manager.finish_face_verification(
                     status="door_opened", message=message, score=score
                 )
@@ -510,6 +609,8 @@ class WebHandler(BaseHTTPRequestHandler):
                         "matched": True,
                         "unlocked": True,
                         "status": "door_opened",
+                        "door_is_open": True,
+                        "door_remaining_seconds": seconds_text,
                         "score": score,
                         "landmarks": landmarks,
                         "message": message,
@@ -529,6 +630,22 @@ class WebHandler(BaseHTTPRequestHandler):
                         status="face_error", message=message, score=score
                     )
                 self._send_json(503, {"matched": score is not None, "unlocked": False, "score": score, "error": message})
+        elif path == "/api/door/close":
+            try:
+                actuator, _duration = self.server.door_controller.close(auto=False)
+            except Exception as exc:
+                self._send_json(503, {"error": f"Chưa đóng được cửa: {exc}"})
+                return
+            self.server.scan_manager.mark_door_closed(auto=False)
+            self._send_json(
+                200,
+                {
+                    "closed": True,
+                    "door_is_open": False,
+                    "status": self.server.scan_manager.snapshot().get("status"),
+                    "message": f"Đã điều khiển {actuator} đóng cửa.",
+                },
+            )
         elif path == "/api/clear":
             self.server.scan_manager.clear()
             self._send_json(200, {"message": "Đã xóa thông tin khỏi trang."})
@@ -541,11 +658,13 @@ class CCCDHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address, handler, password: str | None = None):
-        self.scan_manager = ScanManager()
+        self.door_controller = DoorController()
+        self.scan_manager = ScanManager(get_door_state=self.door_controller.status)
         self.webcam_manager = WebcamManager()
         self.password = password
         self.oled_manager: OledManager | None = None
         super().__init__(address, handler)
+        self.door_controller.set_on_change(self._handle_door_change)
         try:
             self.oled_manager = OledManager(
                 port=self.server_address[1],
@@ -558,6 +677,12 @@ class CCCDHTTPServer(ThreadingHTTPServer):
         except Exception as exc:
             print(f"Không khởi tạo được OLED ({exc}); web server vẫn chạy bình thường.", file=sys.stderr)
 
+    def _handle_door_change(self, *, auto: bool | None = None, duration: float | None = None) -> None:
+        if auto is not None:
+            self.scan_manager.mark_door_closed(auto=auto, duration=duration)
+        elif self.oled_manager is not None:
+            self.oled_manager.notify()
+
     def handle_error(self, request, client_address) -> None:
         _exc_type, exc_value, _tb = sys.exc_info()
         if isinstance(exc_value, (BrokenPipeError, ConnectionResetError)):
@@ -565,6 +690,7 @@ class CCCDHTTPServer(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
     def server_close(self) -> None:
+        self.door_controller.shutdown()
         if self.oled_manager is not None:
             self.oled_manager.stop()
         super().server_close()

@@ -7,9 +7,30 @@ import os
 from pathlib import Path
 import select
 import sys
+import threading
 import time
 
 _DEFAULT_ENV_FILE = Path.home() / ".config" / "p3_cccd" / "web.env"
+_RELAY_LOCK = threading.Lock()
+_ACTIVE_RELAY = None
+
+
+def _load_door_base_settings() -> tuple[str, int, float]:
+    actuator = os.environ.get("CCCD_DOOR_ACTUATOR", "servo").strip().lower()
+    if actuator not in {"servo", "relay"}:
+        raise RuntimeError("CCCD_DOOR_ACTUATOR chỉ nhận `servo` hoặc `relay`.")
+
+    pin_value = os.environ.get("CCCD_DOOR_GPIO_PIN")
+    if not pin_value:
+        raise RuntimeError(f"Chưa cấu hình {actuator}. Đặt CCCD_DOOR_GPIO_PIN theo số chân BCM.")
+    try:
+        pin = int(pin_value)
+        duration = float(os.environ.get("CCCD_DOOR_UNLOCK_SECONDS", "60"))
+    except ValueError as exc:
+        raise RuntimeError("Cấu hình chân GPIO hoặc thời gian mở cửa không hợp lệ.") from exc
+    if not 0.1 <= duration <= 600:
+        raise RuntimeError("CCCD_DOOR_UNLOCK_SECONDS phải nằm trong khoảng 0.1 đến 600 giây.")
+    return actuator, pin, duration
 
 
 def _load_servo_settings() -> tuple[float, float, float, float, float, float]:
@@ -102,10 +123,12 @@ class _LgpioServo:
     def __exit__(self, *args) -> None:
         if self._handle is not None:
             if self._claimed:
-                try:
-                    self._lgpio.tx_servo(self._handle, self.pin, 0, 50)
-                except Exception:
-                    pass
+                if self._angle is not None:
+                    try:
+                        self._lgpio.tx_servo(self._handle, self.pin, 0, 50)
+                    except Exception:
+                        pass
+                    self._angle = None
                 try:
                     self._lgpio.gpio_free(self._handle, self.pin)
                 except Exception:
@@ -181,36 +204,109 @@ def _open_servo(
     )
 
 
-def unlock_door() -> str:
-    actuator = os.environ.get("CCCD_DOOR_ACTUATOR", "servo").strip().lower()
-    if actuator not in {"servo", "relay"}:
-        raise RuntimeError("CCCD_DOOR_ACTUATOR chỉ nhận `servo` hoặc `relay`.")
-
-    pin_value = os.environ.get("CCCD_DOOR_GPIO_PIN")
-    if not pin_value:
-        raise RuntimeError(f"Chưa cấu hình {actuator}. Đặt CCCD_DOOR_GPIO_PIN theo số chân BCM.")
+def _set_servo_angle(pin: int, angle: float, settle_seconds: float = 0.6) -> None:
+    _closed_angle, _open_angle, min_angle, max_angle, min_pulse_width, max_pulse_width = _load_servo_settings()
     try:
-        pin = int(pin_value)
-        duration = float(os.environ.get("CCCD_DOOR_UNLOCK_SECONDS", "3"))
-    except ValueError as exc:
-        raise RuntimeError("Cấu hình chân GPIO hoặc thời gian mở cửa không hợp lệ.") from exc
-    if not 0.1 <= duration <= 10:
-        raise RuntimeError("CCCD_DOOR_UNLOCK_SECONDS phải nằm trong khoảng 0.1 đến 10 giây.")
+        with _open_servo(
+            pin,
+            initial_angle=None,
+            min_angle=min_angle,
+            max_angle=max_angle,
+            min_pulse_width=min_pulse_width,
+            max_pulse_width=max_pulse_width,
+        ) as servo:
+            servo.angle = angle
+            time.sleep(settle_seconds)
+            servo.angle = None
+    except Exception as exc:
+        raise RuntimeError(f"Không điều khiển được servo GPIO BCM {pin}: {exc}") from exc
+
+
+def _relay_active_high() -> bool:
+    return os.environ.get("CCCD_DOOR_RELAY_ACTIVE_HIGH", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
+def open_door() -> tuple[str, float]:
+    """Mở cửa và trả về (tên_cơ_cấu, số_giây_giữ_mở) mà không block chờ đóng."""
+    global _ACTIVE_RELAY
+    actuator, pin, duration = _load_door_base_settings()
+
+    if actuator == "servo":
+        _closed_angle, open_angle, *_rest = _load_servo_settings()
+        _set_servo_angle(pin, open_angle)
+        return "servo", duration
+
+    try:
+        from gpiozero import OutputDevice
+    except ImportError as exc:
+        raise RuntimeError("Chưa cài gpiozero. Chạy pip install -r requirements.txt.") from exc
+
+    active_high = _relay_active_high()
+    with _RELAY_LOCK:
+        if _ACTIVE_RELAY is not None:
+            try:
+                _ACTIVE_RELAY.close()
+            except Exception:
+                pass
+            _ACTIVE_RELAY = None
+        try:
+            relay = OutputDevice(pin, active_high=active_high, initial_value=False)
+            relay.on()
+            _ACTIVE_RELAY = relay
+        except Exception as exc:
+            raise RuntimeError(f"Không kích hoạt được relay GPIO BCM {pin}: {exc}") from exc
+    return "relay", duration
+
+
+def close_door() -> str:
+    """Đóng cửa ngay lập tức (quay servo về góc đóng hoặc ngắt relay)."""
+    global _ACTIVE_RELAY
+    actuator, pin, _duration = _load_door_base_settings()
+
+    if actuator == "servo":
+        closed_angle, _open_angle, *_rest = _load_servo_settings()
+        _set_servo_angle(pin, closed_angle)
+        return "servo"
+
+    try:
+        from gpiozero import OutputDevice
+    except ImportError as exc:
+        raise RuntimeError("Chưa cài gpiozero. Chạy pip install -r requirements.txt.") from exc
+
+    active_high = _relay_active_high()
+    with _RELAY_LOCK:
+        relay = _ACTIVE_RELAY
+        _ACTIVE_RELAY = None
+        if relay is not None:
+            try:
+                relay.off()
+            finally:
+                relay.close()
+            return "relay"
+    try:
+        with OutputDevice(pin, active_high=active_high, initial_value=False) as relay:
+            relay.off()
+    except Exception as exc:
+        raise RuntimeError(f"Không tắt được relay GPIO BCM {pin}: {exc}") from exc
+    return "relay"
+
+
+def unlock_door() -> str:
+    actuator, pin, duration = _load_door_base_settings()
 
     if actuator == "servo":
         _move_servo(pin, duration)
         return "servo"
 
-    active_high = os.environ.get("CCCD_DOOR_RELAY_ACTIVE_HIGH", "false").strip().lower() in {
-        "1", "true", "yes", "on"
-    }
     try:
         from gpiozero import OutputDevice
     except ImportError as exc:
         raise RuntimeError("Chưa cài gpiozero. Chạy pip install -r requirements.txt.") from exc
 
     try:
-        with OutputDevice(pin, active_high=active_high, initial_value=False) as relay:
+        with OutputDevice(pin, active_high=_relay_active_high(), initial_value=False) as relay:
             relay.on()
             try:
                 time.sleep(duration)
@@ -424,7 +520,7 @@ def main(argv: list[str] | None = None) -> int:
     default_open = float(os.environ.get("CCCD_DOOR_SERVO_OPEN_ANGLE", "90") or "90")
     default_min = float(os.environ.get("CCCD_DOOR_SERVO_MIN_ANGLE", "-90") or "-90")
     default_max = float(os.environ.get("CCCD_DOOR_SERVO_MAX_ANGLE", "90") or "90")
-    default_duration = float(os.environ.get("CCCD_DOOR_UNLOCK_SECONDS", "3") or "3")
+    default_duration = float(os.environ.get("CCCD_DOOR_UNLOCK_SECONDS", "60") or "60")
     default_min_pw = float(os.environ.get("CCCD_DOOR_SERVO_MIN_PULSE_WIDTH", "0.0005") or "0.0005")
     default_max_pw = float(os.environ.get("CCCD_DOOR_SERVO_MAX_PULSE_WIDTH", "0.0025") or "0.0025")
 

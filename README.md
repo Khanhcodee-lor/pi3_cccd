@@ -74,15 +74,15 @@ CCCD_ACCESS_COLLECTION=cccd_card_access
 CCCD_FACE_THRESHOLD=0.363
 CCCD_DOOR_ACTUATOR=servo
 CCCD_DOOR_GPIO_PIN=18
-CCCD_DOOR_SERVO_CLOSED_ANGLE=0
-CCCD_DOOR_SERVO_OPEN_ANGLE=90
-CCCD_DOOR_UNLOCK_SECONDS=3
+CCCD_DOOR_SERVO_CLOSED_ANGLE=-90
+CCCD_DOOR_SERVO_OPEN_ANGLE=0
+CCCD_DOOR_UNLOCK_SECONDS=60
 # Dùng biến này nếu điều khiển relay thay vì servo:
 # CCCD_DOOR_ACTUATOR=relay
 # CCCD_DOOR_RELAY_ACTIVE_HIGH=false
 ```
 
-`FIREBASE_PROJECT_ID` là tùy chọn nếu JSON đã có project ID. Mặc định `FIREBASE_PHOTO_STORAGE=cloudinary` upload ảnh bằng chữ ký API lên Cloudinary ở chế độ `private` (không công khai link, tải lại qua API có đăng nhập của Pi). Nếu đặt `FIREBASE_PHOTO_STORAGE=firestore`, ảnh được lưu trực tiếp trong document Firestore (miễn phí). Nếu chuyển sang `FIREBASE_PHOTO_STORAGE=storage`, cần điền `FIREBASE_STORAGE_BUCKET` (tự bỏ tiền tố `gs://` nếu có) và bật Blaze trên Firebase. Web Pi tải ảnh qua API dùng cùng cơ chế đăng nhập của trang. Với servo, `CCCD_DOOR_GPIO_PIN` là chân tín hiệu theo số BCM; ví dụ BCM18 là chân vật lý 12. Servo quay tới `OPEN_ANGLE`, giữ số giây trong `CCCD_DOOR_UNLOCK_SECONDS`, rồi quay về `CLOSED_ANGLE`. Chỉnh hai góc theo cơ cấu cửa của bạn. Dùng nguồn phù hợp cho servo và nối chung GND với Raspberry Pi. Nếu dùng relay thay servo, đặt `CCCD_DOOR_ACTUATOR=relay` và cấu hình mức kích `CCCD_DOOR_RELAY_ACTIVE_HIGH`.
+`FIREBASE_PROJECT_ID` là tùy chọn nếu JSON đã có project ID. Mặc định `FIREBASE_PHOTO_STORAGE=cloudinary` upload ảnh bằng chữ ký API lên Cloudinary ở chế độ `private` (không công khai link, tải lại qua API có đăng nhập của Pi). Nếu đặt `FIREBASE_PHOTO_STORAGE=firestore`, ảnh được lưu trực tiếp trong document Firestore (miễn phí). Nếu chuyển sang `FIREBASE_PHOTO_STORAGE=storage`, cần điền `FIREBASE_STORAGE_BUCKET` (tự bỏ tiền tố `gs://` nếu có) và bật Blaze trên Firebase. Web Pi tải ảnh qua API dùng cùng cơ chế đăng nhập của trang. Với servo, `CCCD_DOOR_GPIO_PIN` là chân tín hiệu theo số BCM; ví dụ BCM18 là chân vật lý 12. Khi khuôn mặt khớp, servo quay tới `OPEN_ANGLE`, giữ mở trong số giây `CCCD_DOOR_UNLOCK_SECONDS` (mặc định `60` giây, tối đa `600` giây) rồi tự quay về `CLOSED_ANGLE`, hoặc bạn có thể bấm **Đóng cửa ngay** trực tiếp trên giao diện web bất cứ lúc nào. Chỉnh hai góc theo cơ cấu cửa của bạn. Dùng nguồn phù hợp cho servo và nối chung GND với Raspberry Pi. Nếu dùng relay thay servo, đặt `CCCD_DOOR_ACTUATOR=relay` và cấu hình mức kích `CCCD_DOOR_RELAY_ACTIVE_HIGH`.
 
 Khóa MRZ được tạo tự động ở lần đăng ký thẻ đầu tiên; mặc định là `/home/khanh/.config/p3_cccd/mrz-encryption.key`. Tệp có quyền `0600`, không đưa vào Git hay đồng bộ deploy. Giữ nguyên khóa khi cập nhật code; nếu chuyển sang Pi khác, cần chuyển khóa an toàn cùng cấu hình service account.
 

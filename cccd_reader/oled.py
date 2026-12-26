@@ -208,45 +208,55 @@ def describe_step_status(
         except (TypeError, ValueError):
             percent = None
 
+    door_is_open = bool(state.get("door_is_open"))
+    remaining = state.get("door_remaining_seconds")
+    if door_is_open and isinstance(remaining, (int, float)) and remaining > 0:
+        door_open_text = f"CỬA MỞ (đóng {int(remaining)}s)"
+    else:
+        door_open_text = "CỬA: ĐANG MỞ!"
+
     if status == "opening_door":
         return OledStepInfo(3, "B3: Khớp mặt -> Mở!", "CỬA: ĐANG MỞ!", True)
     if status == "door_opened":
         label = f"Xong: {full_name}" if full_name else "Hoàn tất 3/3 bước"
-        return OledStepInfo(4, label, "Cửa: ĐÃ MỞ XONG", False)
+        return OledStepInfo(4, label, door_open_text if door_is_open else "Cửa: ĐÃ ĐÓNG", door_is_open)
+    if status == "door_closed":
+        label = f"Xong: {full_name}" if full_name else "Hoàn tất 3/3 bước"
+        return OledStepInfo(4, label, "Cửa: ĐÃ ĐÓNG", False)
     if status == "face_matched":
         return OledStepInfo(3, "B3: Khớp, lỗi servo", "Cửa: LỖI SERVO", False)
     if status == "verifying_face":
-        return OledStepInfo(3, "B3: Đang soi mặt...", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(3, "B3: Đang soi mặt...", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
     if status == "face_mismatch":
-        return OledStepInfo(3, "B3: Mặt chưa khớp", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(3, "B3: Mặt chưa khớp", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
     if status == "face_error":
-        return OledStepInfo(3, "B3: Lỗi camera mặt", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(3, "B3: Lỗi camera mặt", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
     if status == "done":
         if state.get("can_verify_face") is False:
             label = f"Xong: {full_name}" if full_name else "Đã lưu (ko ảnh)"
-            return OledStepInfo(4, label, "Cửa: ĐANG ĐÓNG", False)
+            return OledStepInfo(4, label, door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
         if cam_status == "camera_scanning" and cam_mode == "face":
-            return OledStepInfo(3, "B3: Nhìn thẳng cam", "Cửa: ĐANG ĐÓNG", False)
-        return OledStepInfo(3, "B3: Chờ soi mặt", "Cửa: ĐANG ĐÓNG", False)
+            return OledStepInfo(3, "B3: Nhìn thẳng cam", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
+        return OledStepInfo(3, "B3: Chờ soi mặt", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
 
     if status == "waiting_for_card":
-        return OledStepInfo(2, "B2: Đặt thẻ lên NFC", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(2, "B2: Đặt thẻ lên NFC", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
     if status == "authenticating":
-        return OledStepInfo(2, "B2: Xác thực BAC...", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(2, "B2: Xác thực BAC...", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
     if status == "reading_dg1":
         suffix = f" ({percent}%)" if percent is not None else "..."
-        return OledStepInfo(2, f"B2: Đọc MRZ{suffix}", "Cửa: ĐANG ĐÓNG", False, percent)
+        return OledStepInfo(2, f"B2: Đọc MRZ{suffix}", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open, percent)
     if status == "reading_dg2":
         suffix = f" ({percent}%)" if percent is not None else "..."
-        return OledStepInfo(2, f"B2: Đọc ảnh{suffix}", "Cửa: ĐANG ĐÓNG", False, percent)
+        return OledStepInfo(2, f"B2: Đọc ảnh{suffix}", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open, percent)
     if status == "saving_firebase":
-        return OledStepInfo(2, "B2: Lưu Firebase...", "Cửa: ĐANG ĐÓNG", False, 100)
+        return OledStepInfo(2, "B2: Lưu Firebase...", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open, 100)
     if status == "error":
-        return OledStepInfo(2, "B2: Lỗi đọc thẻ!", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(2, "B2: Lỗi đọc thẻ!", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
 
     if cam_status == "camera_scanning" and cam_mode == "mrz":
-        return OledStepInfo(1, "B1: Đưa mặt sau CCCD", "Cửa: ĐANG ĐÓNG", False)
-    return OledStepInfo(1, "B1: Nhập/quét MRZ", "Cửa: ĐANG ĐÓNG", False)
+        return OledStepInfo(1, "B1: Đưa mặt sau CCCD", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
+    return OledStepInfo(1, "B1: Nhập/quét MRZ", door_open_text if door_is_open else "Cửa: ĐANG ĐÓNG", door_is_open)
 
 
 def describe_door_and_scan(

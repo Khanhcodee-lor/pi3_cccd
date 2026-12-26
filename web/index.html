@@ -244,7 +244,11 @@
     .face-dialog .face-result.busy { border-color: #77653b; background: #302b20; color: #e8d6a8; }
     .face-dialog .face-result.success { border-color: #426e5a; background: #203329; color: #b8ddc8; }
     .face-dialog .face-result.error { border-color: #754d48; background: #332422; color: #e9bbb4; }
+    .face-dialog .verification-actions { display: flex; flex-wrap: wrap; gap: 10px; }
     .face-dialog .verification-actions button { border: 1px solid #3d4c4e; background: #202b2d; color: #dce6e3; }
+    .close-door-btn { border: 1px solid #b55447; background: #b55447; color: #fff; font-weight: 600; }
+    .face-dialog .verification-actions button.close-door-btn { border-color: #c86455; background: #a8473a; color: #fff; }
+    .close-door-btn[hidden] { display: none; }
     .face-dialog .photo-storage-status { border-color: #426e5a; background: #203329; color: #b8ddc8; }
     .face-dialog .photo-storage-status.warning { border-color: #77653b; background: #302b20; color: #e8d6a8; }
     .face-dialog .photo-storage-status.error { border-color: #754d48; background: #332422; color: #e9bbb4; }
@@ -387,7 +391,7 @@
             <div><div class="empty-icon" aria-hidden="true">▣</div><strong>Chưa có dữ liệu thẻ</strong><span>Thông tin thẻ sẽ hiện sau khi quét NFC thành công.</span></div>
           </div>
           <div class="result" id="result">
-            <div class="result-head"><div><span class="step-kicker">Bước 3 · Xác thực khuôn mặt</span><h2>So sánh ảnh CCCD với camera</h2></div><div class="result-head-actions"><button type="button" class="clear" id="faceDialogOpenButton" hidden>Hiện màn hình xác thực</button><button type="button" class="clear" id="clearButton">Quét thẻ khác</button></div></div>
+            <div class="result-head"><div><span class="step-kicker">Bước 3 · Xác thực khuôn mặt</span><h2>So sánh ảnh CCCD với camera</h2></div><div class="result-head-actions"><button type="button" class="close-door-btn" id="closeDoorButton" hidden>Đóng cửa ngay</button><button type="button" class="clear" id="faceDialogOpenButton" hidden>Hiện màn hình xác thực</button><button type="button" class="clear" id="clearButton">Quét thẻ khác</button></div></div>
             <div class="result-content">
               <h3 class="card-data-heading">Thông tin CCCD đã đọc</h3>
               <div class="mrz-registration-status" id="mrzRegistrationStatus" role="status" aria-live="polite" hidden></div>
@@ -445,7 +449,7 @@
           </div>
         </div>
         <div class="face-result" id="faceVerificationState" role="status" aria-live="polite">Sau khi đọc thẻ, camera sẽ tự bật và bắt đầu xác thực.</div>
-        <div class="verification-actions"><button type="button" id="faceCameraButton">Thử lại xác thực</button></div>
+        <div class="verification-actions"><button type="button" id="faceCameraButton">Thử lại xác thực</button><button type="button" class="close-door-btn" id="closeDoorDialogButton" hidden>Đóng cửa ngay</button></div>
       </div>
     </section>
   </dialog>
@@ -509,6 +513,8 @@
     const verification = document.getElementById('verification');
     const verificationHint = document.getElementById('verificationHint');
     const faceCameraButton = document.getElementById('faceCameraButton');
+    const closeDoorButton = document.getElementById('closeDoorButton');
+    const closeDoorDialogButton = document.getElementById('closeDoorDialogButton');
     const historyToggle = document.getElementById('historyToggle');
     const historyContent = document.getElementById('historyContent');
     const historyRows = document.getElementById('historyRows');
@@ -528,6 +534,9 @@
     let faceVerificationTimer = null;
     let faceDialogRecordId = null;
     let canVerifyFace = false;
+    let doorIsOpen = false;
+    let doorRemainingSeconds = 0;
+    let doorClosingInFlight = false;
     let currentStatus = 'idle';
     let currentTask = 1;
     let mrzReady = false;
@@ -832,12 +841,24 @@
 
     function updateFaceControls() {
       const visible = result.style.display === 'block';
+      const doorCompleted = ['door_opened', 'door_closed'].includes(currentStatus);
       verification.hidden = !visible || !canVerifyFace;
       faceDialog.dataset.scanning = faceCameraActive && faceCameraReady && automaticFaceVerification ? 'true' : 'false';
       faceDialogOpenButton.hidden = !visible || !canVerifyFace || faceDialog.open;
-      faceCameraButton.hidden = !canVerifyFace || currentStatus === 'door_opened';
+      faceCameraButton.hidden = !canVerifyFace || doorCompleted;
       faceCameraButton.textContent = faceCameraActive ? 'Dừng camera xác thực' : 'Thử lại xác thực';
-      faceCameraButton.disabled = !canVerifyFace || ['verifying_face', 'opening_door', 'door_opened'].includes(currentStatus);
+      faceCameraButton.disabled = !canVerifyFace || ['verifying_face', 'opening_door', 'door_opened', 'door_closed'].includes(currentStatus);
+      const closeLabel = doorClosingInFlight
+        ? 'Đang đóng cửa…'
+        : doorRemainingSeconds > 0
+          ? `Đóng cửa ngay (${doorRemainingSeconds}s)`
+          : 'Đóng cửa ngay';
+      [closeDoorButton, closeDoorDialogButton].forEach((btn) => {
+        if (!btn) return;
+        btn.hidden = !doorIsOpen;
+        btn.disabled = doorClosingInFlight;
+        btn.textContent = closeLabel;
+      });
     }
 
     function openFaceDialog() {
@@ -971,7 +992,7 @@
     function updateWorkflow() {
       workflowSteps.forEach((step, index) => {
         const number = index + 1;
-        const complete = number < currentTask || (number === 3 && currentStatus === 'door_opened');
+        const complete = number < currentTask || (number === 3 && ['door_opened', 'door_closed'].includes(currentStatus));
         const current = number === currentTask;
         step.classList.toggle('complete', complete);
         step.classList.toggle('current', current);
@@ -986,15 +1007,25 @@
 
     function setStatus(state) {
       currentStatus = state.status;
+      if (typeof state.door_is_open === 'boolean') {
+        doorIsOpen = state.door_is_open;
+      } else if (state.status === 'door_closed') {
+        doorIsOpen = false;
+      }
+      if (typeof state.door_remaining_seconds === 'number') {
+        doorRemainingSeconds = state.door_remaining_seconds;
+      } else if (!doorIsOpen) {
+        doorRemainingSeconds = 0;
+      }
       if (['waiting_for_card', 'reading_dg1', 'reading_dg2', 'saving_firebase'].includes(state.status)
         || (state.status === 'authenticating' && currentTask === 2)) showTask(2);
-      if (['verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened'].includes(state.status)) showTask(3);
+      if (['verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened', 'door_closed'].includes(state.status)) showTask(3);
       if (state.status === 'camera_scanning') showTask(faceCameraActive ? 3 : 1);
       statusBox.className = 'status';
       const scanBusy = ['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase', 'verifying_face', 'opening_door'].includes(state.status);
       const busy = scanBusy || state.status === 'camera_scanning';
       if (busy) statusBox.classList.add('busy');
-      if (state.status === 'done' || state.status === 'camera_done' || state.status === 'opening_door' || state.status === 'face_matched' || state.status === 'door_opened') statusBox.classList.add('success');
+      if (state.status === 'done' || state.status === 'camera_done' || state.status === 'opening_door' || state.status === 'face_matched' || state.status === 'door_opened' || state.status === 'door_closed') statusBox.classList.add('success');
       if (['error', 'camera_error', 'face_error', 'face_mismatch'].includes(state.status)) statusBox.classList.add('error');
       statusText.textContent = state.message || '';
       if (cameraActive && state.message) mrzCameraStatus.textContent = state.message;
@@ -1015,7 +1046,7 @@
         progress.hidden = true;
         progressBar.style.width = '25%';
       }
-      if (state.data && ['done', 'verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened'].includes(state.status)) showResult(state);
+      if (state.data && ['done', 'verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened', 'door_closed'].includes(state.status)) showResult(state);
       if (state.status === 'done' && historyLoaded && !historyContent.hidden) loadHistory(true);
       if (state.status === 'idle') {
         result.style.display = 'none';
@@ -1031,7 +1062,8 @@
         verifying_face: ['busy', 'Đang đối chiếu ảnh CCCD với khuôn mặt trong khung…'],
         opening_door: ['success', state.message || 'Khuôn mặt đã khớp. Đang kích hoạt chốt cửa…'],
         face_matched: ['success', state.message || 'Khuôn mặt đã khớp.'],
-        door_opened: ['success', state.message || 'Khuôn mặt đã khớp. Chốt cửa đã mở.'],
+        door_opened: ['success', state.message || 'Khuôn mặt đã khớp. Cửa đang mở.'],
+        door_closed: ['success', state.message || 'Cửa đã đóng lại.'],
         face_mismatch: ['error', state.message || 'Khuôn mặt chưa khớp với ảnh trên CCCD.'],
         face_error: ['error', state.message || 'Không xác thực được khuôn mặt.'],
         camera_ready: ['ready', state.message || 'Camera sẵn sàng. Nhìn thẳng vào camera; hệ thống sẽ tự xác thực.'],
@@ -1198,8 +1230,8 @@
         const state = await response.json();
         if (['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase'].includes(state.status)) showTask(2);
         setStatus(state);
-        if (['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase', 'verifying_face', 'opening_door'].includes(state.status)) {
-          setTimeout(() => { polling = false; pollStatus(); }, 700);
+        if (['waiting_for_card', 'authenticating', 'reading_dg1', 'reading_dg2', 'saving_firebase', 'verifying_face', 'opening_door'].includes(state.status) || state.door_is_open) {
+          setTimeout(() => { polling = false; pollStatus(); }, state.door_is_open ? 1000 : 700);
           return;
         }
       } catch (_) {
@@ -1549,8 +1581,38 @@
 
     faceDialogOpenButton.addEventListener('click', () => {
       openFaceDialog();
-      if (!faceCameraActive && currentStatus !== 'door_opened') startFaceCamera();
+      if (!faceCameraActive && !['door_opened', 'door_closed'].includes(currentStatus)) startFaceCamera();
     });
+    async function closeDoorNow() {
+      if (doorClosingInFlight) return;
+      doorClosingInFlight = true;
+      updateFaceControls();
+      try {
+        const response = await fetchWithTimeout('/api/door/close', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: '{}'
+        }, 5000);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Không đóng được cửa.');
+        doorIsOpen = false;
+        doorRemainingSeconds = 0;
+        setStatus({
+          status: payload.status || 'door_closed',
+          door_is_open: false,
+          door_remaining_seconds: 0,
+          message: payload.message || 'Đã đóng cửa.'
+        });
+      } catch (error) {
+        setStatus({ status: 'face_error', message: error.message });
+      } finally {
+        doorClosingInFlight = false;
+        updateFaceControls();
+      }
+    }
+    closeDoorButton.addEventListener('click', closeDoorNow);
+    closeDoorDialogButton.addEventListener('click', closeDoorNow);
     faceDialogCloseButton.addEventListener('click', closeFaceDialog);
     faceDialog.addEventListener('close', updateFaceControls);
 
@@ -1614,9 +1676,15 @@
         if (!response.ok) throw new Error(payload.error || 'Không xác thực được khuôn mặt.');
         if (payload.landmarks) showFaceLandmarks(payload.landmarks, Boolean(payload.matched));
         const status = payload.status || (payload.unlocked ? 'door_opened' : payload.matched ? 'face_matched' : 'face_mismatch');
-        setStatus({ status, message: payload.message });
+        setStatus({
+          status,
+          door_is_open: payload.door_is_open,
+          door_remaining_seconds: payload.door_remaining_seconds,
+          message: payload.message
+        });
         if (payload.unlocked || payload.matched) {
           await stopFaceCamera(true);
+          if (payload.door_is_open) pollStatus();
         }
       } catch (error) {
         if (/model nhận diện|OpenCV|FaceDetectorYN|FaceRecognizerSF|Không tìm thấy model|CCCD_FACE_THRESHOLD|hết hạn|Cửa đã mở/i.test(error.message)) {
@@ -1716,6 +1784,9 @@
       }
       if (cameraState && cameraState.status === 'camera_scanning') {
         await fetch('/api/camera/stop', { method: 'POST', cache: 'no-store' }).catch(() => {});
+      }
+      if (scanState.door_is_open) {
+        pollStatus();
       }
       if (!cccdSaved) {
         showTask(1);
