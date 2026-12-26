@@ -9,10 +9,13 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import sys
 import threading
 import time
+import uuid
 from copy import deepcopy
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable
@@ -119,6 +122,12 @@ class ScanManager:
         self._record_id: str | None = None
         self._scan_finished_at: float | None = None
         self._face_verifying = False
+        self._last_face_frame: bytes | None = None
+        self._face_frame_version = 0
+        self._last_mismatch_logged_at: float | None = None
+        self._last_mismatch_record_id: str | None = None
+        self._face_history: list[dict[str, object]] = []
+        self._face_history_frames: dict[str, bytes] = {}
         self._state = {
             "status": "idle",
             "message": "Nhập hoặc chụp MRZ 24 ký tự ở Bước 1 để bắt đầu đọc thẻ.",
@@ -155,6 +164,10 @@ class ScanManager:
             self._record_id = None
             self._scan_finished_at = None
             self._face_verifying = False
+            self._last_face_frame = None
+            self._face_frame_version = 0
+            self._last_mismatch_logged_at = None
+            self._last_mismatch_record_id = None
             self._state = {
                 "status": "waiting_for_card",
                 "message": "Đang chờ CCCD trên đầu đọc NFC…",
@@ -175,6 +188,10 @@ class ScanManager:
             self._record_id = None
             self._scan_finished_at = None
             self._face_verifying = False
+            self._last_face_frame = None
+            self._face_frame_version = 0
+            self._last_mismatch_logged_at = None
+            self._last_mismatch_record_id = None
             self._state = {
                 "status": "idle",
                 "message": "Nhập hoặc chụp MRZ 24 ký tự ở Bước 1 để bắt đầu đọc thẻ.",
@@ -190,6 +207,80 @@ class ScanManager:
             return None
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         return path.read_bytes(), content_type
+
+    def last_face_frame(self) -> tuple[bytes, str] | None:
+        with self._lock:
+            frame = self._last_face_frame
+        if not frame:
+            return None
+        return frame, "image/jpeg"
+
+    def get_face_history_photo(self, scan_id: str) -> tuple[bytes, str] | None:
+        with self._lock:
+            frame = self._face_history_frames.get(scan_id)
+        if frame:
+            return frame, "image/jpeg"
+        return None
+
+    def list_face_history(
+        self,
+        *,
+        cursor: str | None = None,
+        record_id: str | None = None,
+    ) -> dict[str, object]:
+        if record_id and not re.fullmatch(r"[0-9a-f]{64}", record_id):
+            raise ValueError("Mã CCCD lọc lịch sử không hợp lệ.")
+
+        with self._lock:
+            local_items = [dict(item) for item in self._face_history]
+
+        remote_page: dict[str, object] | None = None
+        remote_error: Exception | None = None
+        try:
+            from .firebase_store import list_face_scans_page
+
+            remote_page = list_face_scans_page(cursor=cursor)
+        except ValueError:
+            raise
+        except Exception as exc:
+            remote_error = exc
+
+        if cursor and remote_page is None:
+            raise RuntimeError(f"Không tải được lịch sử quét mặt từ Firebase: {remote_error}")
+
+        merged: list[dict[str, object]] = []
+        seen_ids: set[str] = set()
+        if not cursor:
+            for item in local_items:
+                scan_id = str(item.get("scan_id") or "")
+                if not scan_id or scan_id in seen_ids:
+                    continue
+                seen_ids.add(scan_id)
+                merged.append(item)
+
+        if remote_page is not None:
+            for item in remote_page.get("items") or []:
+                scan_id = str(item.get("scan_id") or "")
+                if not scan_id or scan_id in seen_ids:
+                    continue
+                seen_ids.add(scan_id)
+                merged.append(dict(item))
+            has_more = bool(remote_page.get("has_more"))
+            next_cursor = remote_page.get("next_cursor")
+        else:
+            if not local_items and remote_error is not None:
+                raise RuntimeError(f"Không tải được lịch sử quét mặt từ Firebase: {remote_error}")
+            has_more = False
+            next_cursor = None
+
+        if record_id:
+            merged = [item for item in merged if item.get("record_id") == record_id]
+
+        return {
+            "items": merged,
+            "has_more": has_more,
+            "next_cursor": next_cursor,
+        }
 
     def _update(self, stage: str, message: str, done: int | None, total: int | None) -> None:
         if stage == "done":
@@ -282,34 +373,177 @@ class ScanManager:
         self._notify()
         return photo_path
 
+    def _persist_face_scan_async(
+        self,
+        *,
+        scan_id: str,
+        record_id: str,
+        full_name: str,
+        document_number: str,
+        status: str,
+        matched: bool | None,
+        unlocked: bool,
+        score: float | None,
+        message: str,
+        frame_jpeg: bytes | None,
+    ) -> None:
+        def _worker() -> None:
+            try:
+                from .firebase_store import save_face_scan
+
+                save_face_scan(
+                    scan_id=scan_id,
+                    record_id=record_id,
+                    full_name=full_name,
+                    document_number=document_number,
+                    status=status,
+                    matched=matched,
+                    unlocked=unlocked,
+                    score=score,
+                    message=message,
+                    frame_jpeg=frame_jpeg,
+                )
+            except Exception as exc:
+                print(f"Chưa lưu được lịch sử quét mặt lên Firebase: {exc}", file=sys.stderr)
+
+        threading.Thread(
+            target=_worker,
+            name=f"face-scan-save-{scan_id[:8]}",
+            daemon=True,
+        ).start()
+
+    def _compact_face_frame(self, frame: bytes) -> bytes:
+        try:
+            from .firebase_store import _encode_photo_bytes
+
+            encoded, _content_type = _encode_photo_bytes(frame, ".jpg")
+            return encoded
+        except Exception:
+            return frame
+
     def finish_face_verification(
         self,
         *,
         status: str,
         message: str,
         score: float | None = None,
+        frame: bytes | None = None,
+        matched: bool | None = None,
+        unlocked: bool = False,
     ) -> None:
+        persist_payload: dict[str, object] | None = None
+        compact_frame = self._compact_face_frame(frame) if frame else None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        now_mono = time.monotonic()
+
         with self._lock:
             self._face_verifying = False
-            self._state = {
+            next_state = {
                 **self._state,
                 "status": status,
                 "message": message,
                 "progress": None,
                 "face_score": score,
             }
-        self._notify()
+            if matched is not None:
+                next_state["face_matched"] = matched
 
-    def set_face_opening(self, message: str, score: float) -> None:
+            if compact_frame and (score is not None or self._last_face_frame is None):
+                self._last_face_frame = compact_frame
+                self._face_frame_version += 1
+                next_state["has_face_frame"] = True
+                next_state["face_frame_version"] = self._face_frame_version
+                next_state["last_face_scan_at"] = now_iso
+
+            record_id = self._record_id
+            data = self._state.get("data") if isinstance(self._state.get("data"), dict) else {}
+            full_name = str(data.get("full_name") or "")
+            document_number = str(data.get("document_number") or "")
+
+            should_log = False
+            if record_id and matched is True:
+                should_log = True
+            elif record_id and matched is False and score is not None:
+                if (
+                    self._last_mismatch_record_id != record_id
+                    or self._last_mismatch_logged_at is None
+                    or now_mono - self._last_mismatch_logged_at >= 4.0
+                ):
+                    should_log = True
+                    self._last_mismatch_record_id = record_id
+                    self._last_mismatch_logged_at = now_mono
+
+            if should_log and record_id:
+                scan_id = uuid.uuid4().hex
+                entry: dict[str, object] = {
+                    "scan_id": scan_id,
+                    "record_id": record_id,
+                    "full_name": full_name,
+                    "document_number": document_number,
+                    "status": status,
+                    "matched": matched,
+                    "unlocked": bool(unlocked),
+                    "score": round(float(score), 4) if score is not None else None,
+                    "message": message,
+                    "scanned_at": now_iso,
+                    "has_face_photo": bool(compact_frame),
+                }
+                self._face_history.insert(0, entry)
+                if len(self._face_history) > 40:
+                    removed = self._face_history.pop()
+                    removed_id = str(removed.get("scan_id") or "")
+                    self._face_history_frames.pop(removed_id, None)
+                if compact_frame:
+                    self._face_history_frames[scan_id] = compact_frame
+                    if len(self._face_history_frames) > 40:
+                        oldest_key = next(iter(self._face_history_frames))
+                        if oldest_key != scan_id:
+                            self._face_history_frames.pop(oldest_key, None)
+
+                persist_payload = {
+                    "scan_id": scan_id,
+                    "record_id": record_id,
+                    "full_name": full_name,
+                    "document_number": document_number,
+                    "status": status,
+                    "matched": matched,
+                    "unlocked": bool(unlocked),
+                    "score": score,
+                    "message": message,
+                    "frame_jpeg": compact_frame,
+                }
+
+            self._state = next_state
+
+        self._notify()
+        if persist_payload is not None:
+            self._persist_face_scan_async(**persist_payload)
+
+    def set_face_opening(
+        self,
+        message: str,
+        score: float,
+        *,
+        frame: bytes | None = None,
+    ) -> None:
         """Show a successful match while the servo/relay is being actuated."""
+        compact_frame = self._compact_face_frame(frame) if frame else None
         with self._lock:
-            self._state = {
+            next_state = {
                 **self._state,
                 "status": "opening_door",
                 "message": message,
                 "progress": None,
                 "face_score": score,
+                "face_matched": True,
             }
+            if compact_frame:
+                self._last_face_frame = compact_frame
+                self._face_frame_version += 1
+                next_state["has_face_frame"] = True
+                next_state["face_frame_version"] = self._face_frame_version
+                next_state["last_face_scan_at"] = datetime.now(timezone.utc).isoformat()
+            self._state = next_state
         self._notify()
 
     def mark_door_closed(self, *, auto: bool = False, duration: float | None = None) -> None:
@@ -413,6 +647,46 @@ class WebHandler(BaseHTTPRequestHandler):
                 self._send(404, b"No photo", "text/plain; charset=utf-8")
             else:
                 self._send(200, photo[0], photo[1])
+        elif path == "/api/face/last-frame":
+            photo = self.server.scan_manager.last_face_frame()
+            if photo is None:
+                self._send(404, b"No face frame", "text/plain; charset=utf-8")
+            else:
+                self._send(200, photo[0], photo[1])
+        elif path == "/api/face/history":
+            query = parse_qs(urlparse(self.path).query)
+            cursor = query.get("cursor", [""])[0] or None
+            record_id = query.get("record_id", [""])[0] or None
+            try:
+                self._send_json(
+                    200,
+                    self.server.scan_manager.list_face_history(
+                        cursor=cursor,
+                        record_id=record_id,
+                    ),
+                )
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(503, {"error": str(exc)})
+        elif path.startswith("/api/face/history/photo/"):
+            scan_id = path.removeprefix("/api/face/history/photo/")
+            cached = self.server.scan_manager.get_face_history_photo(scan_id)
+            if cached is not None:
+                self._send(200, cached[0], cached[1])
+                return
+            try:
+                from .firebase_store import get_face_scan_photo
+
+                photo = get_face_scan_photo(scan_id)
+                if photo is None:
+                    self._send(404, b"No photo", "text/plain; charset=utf-8")
+                else:
+                    self._send(200, photo[0], photo[1])
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(503, {"error": f"Không tải được ảnh quét mặt: {exc}"})
         elif path == "/api/camera/status":
             self._send_json(200, self.server.webcam_manager.snapshot())
         elif path == "/api/camera/frame":
@@ -541,6 +815,7 @@ class WebHandler(BaseHTTPRequestHandler):
             photo_path = None
             score = None
             landmarks = None
+            frame = None
             try:
                 photo_path = self.server.scan_manager.begin_face_verification()
                 frame, age = self.server.webcam_manager.frame_snapshot()
@@ -562,7 +837,12 @@ class WebHandler(BaseHTTPRequestHandler):
                 if not matched:
                     message = f"Khuôn mặt chưa khớp với ảnh CCCD (điểm {score:.3f}). Hãy thử lại."
                     self.server.scan_manager.finish_face_verification(
-                        status="face_mismatch", message=message, score=score
+                        status="face_mismatch",
+                        message=message,
+                        score=score,
+                        frame=frame,
+                        matched=False,
+                        unlocked=False,
                     )
                     self._send_json(200, {
                         "matched": False,
@@ -574,13 +854,22 @@ class WebHandler(BaseHTTPRequestHandler):
                     return
 
                 match_message = f"Khuôn mặt đã khớp (điểm {score:.3f})."
-                self.server.scan_manager.set_face_opening(f"{match_message} Đang kích hoạt chốt cửa…", score)
+                self.server.scan_manager.set_face_opening(
+                    f"{match_message} Đang kích hoạt chốt cửa…",
+                    score,
+                    frame=frame,
+                )
                 try:
                     actuator, duration = self.server.door_controller.open()
                 except Exception as exc:
                     message = f"{match_message} Chưa mở được cửa: {exc}"
                     self.server.scan_manager.finish_face_verification(
-                        status="face_matched", message=message, score=score
+                        status="face_matched",
+                        message=message,
+                        score=score,
+                        frame=frame,
+                        matched=True,
+                        unlocked=False,
                     )
                     self._send_json(
                         200,
@@ -601,7 +890,12 @@ class WebHandler(BaseHTTPRequestHandler):
                     f"(tự đóng sau {seconds_text} giây)."
                 )
                 self.server.scan_manager.finish_face_verification(
-                    status="door_opened", message=message, score=score
+                    status="door_opened",
+                    message=message,
+                    score=score,
+                    frame=frame,
+                    matched=True,
+                    unlocked=True,
                 )
                 self._send_json(
                     200,
@@ -620,14 +914,22 @@ class WebHandler(BaseHTTPRequestHandler):
                 message = str(exc) or "Không xác thực được khuôn mặt."
                 if photo_path is not None:
                     self.server.scan_manager.finish_face_verification(
-                        status="face_error", message=message, score=score
+                        status="face_error",
+                        message=message,
+                        score=score,
+                        frame=frame,
+                        matched=None,
                     )
                 self._send_json(503, {"matched": False, "unlocked": False, "score": score, "error": message})
             except Exception as exc:
                 message = f"Lỗi xác thực/mở cửa: {exc}"
                 if photo_path is not None:
                     self.server.scan_manager.finish_face_verification(
-                        status="face_error", message=message, score=score
+                        status="face_error",
+                        message=message,
+                        score=score,
+                        frame=frame,
+                        matched=None,
                     )
                 self._send_json(503, {"matched": score is not None, "unlocked": False, "score": score, "error": message})
         elif path == "/api/door/close":

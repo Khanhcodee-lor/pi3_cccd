@@ -290,11 +290,15 @@ def _cloudinary_post_form(url: str, fields: dict[str, str], file_field: tuple[st
         raise RuntimeError(f"Không kết nối được Cloudinary: {exc.reason}") from exc
 
 
-def _cloudinary_upload_photo(record_id: str, path: Path) -> tuple[str, str, str, str]:
-    cloud_name, api_key, api_secret, folder, delivery_type = _cloudinary_config()
-    photo_bytes, content_type = _encode_firestore_photo(path)
+def _cloudinary_upload_bytes(
+    folder_prefix: str,
+    item_id: str,
+    photo_bytes: bytes,
+    content_type: str,
+) -> tuple[str, str, str]:
+    cloud_name, api_key, api_secret, _folder, delivery_type = _cloudinary_config()
     timestamp = str(int(time.time()))
-    public_id = f"{folder}/{record_id}/{uuid.uuid4().hex}"
+    public_id = f"{folder_prefix}/{item_id}/{uuid.uuid4().hex}"
     signed_params = {
         "public_id": public_id,
         "timestamp": timestamp,
@@ -307,10 +311,22 @@ def _cloudinary_upload_photo(record_id: str, path: Path) -> tuple[str, str, str,
         "signature": signature,
     }
     url = f"https://api.cloudinary.com/v1_1/{urllib.parse.quote(cloud_name)}/image/upload"
-    payload = _cloudinary_post_form(url, fields, ("file", "avatar.jpg", content_type, photo_bytes))
+    payload = _cloudinary_post_form(url, fields, ("file", "photo.jpg", content_type, photo_bytes))
     uploaded_id = str(payload.get("public_id") or public_id)
     uploaded_format = str(payload.get("format") or "jpg")
     uploaded_type = str(payload.get("type") or delivery_type)
+    return uploaded_id, uploaded_format, uploaded_type
+
+
+def _cloudinary_upload_photo(record_id: str, path: Path) -> tuple[str, str, str, str]:
+    _cloud_name, _api_key, _api_secret, folder, _delivery_type = _cloudinary_config()
+    photo_bytes, content_type = _encode_firestore_photo(path)
+    uploaded_id, uploaded_format, uploaded_type = _cloudinary_upload_bytes(
+        folder,
+        record_id,
+        photo_bytes,
+        content_type,
+    )
     return uploaded_id, uploaded_format, uploaded_type, content_type
 
 
@@ -356,9 +372,8 @@ def _cloudinary_download_photo(public_id: str, img_format: str, delivery_type: s
         return None
 
 
-def _encode_firestore_photo(path: Path) -> tuple[bytes, str]:
-    raw = path.read_bytes()
-    if path.suffix.lower() in {".jpg", ".jpeg"} and 0 < len(raw) <= _MAX_FIRESTORE_PHOTO_BYTES:
+def _encode_photo_bytes(raw: bytes, source_suffix: str = ".jpg") -> tuple[bytes, str]:
+    if source_suffix.lower() in {".jpg", ".jpeg"} and 0 < len(raw) <= _MAX_FIRESTORE_PHOTO_BYTES:
         return raw, "image/jpeg"
 
     try:
@@ -383,26 +398,32 @@ def _encode_firestore_photo(path: Path) -> tuple[bytes, str]:
         if len(encoded) <= _MAX_FIRESTORE_PHOTO_BYTES:
             return encoded, "image/jpeg"
 
-    raise RuntimeError("Ảnh DG2 quá lớn để lưu trực tiếp vào Firestore.")
+    raise RuntimeError("Ảnh quá lớn để lưu trực tiếp vào Firestore.")
 
 
-def save_cccd_photo(record_id: str, photo_path: Path) -> str:
-    """Lưu ảnh DG2 lên Firestore (miễn phí), Cloudinary hoặc Cloud Storage."""
-    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
-        raise ValueError("Mã CCCD không hợp lệ.")
-    path = Path(photo_path)
-    if not path.is_file():
-        raise RuntimeError("Không tìm thấy ảnh DG2 để tải lên Firebase.")
+def _encode_firestore_photo(path: Path) -> tuple[bytes, str]:
+    return _encode_photo_bytes(path.read_bytes(), path.suffix)
 
-    client, firestore = _firestore_client()
-    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
-    document = client.collection(collection).document(record_id)
+
+def _save_photo_to_document(
+    document,
+    firestore,
+    *,
+    storage_object_prefix: str,
+    cloudinary_folder: str,
+    item_id: str,
+    encoded_bytes: bytes,
+    content_type: str,
+    extra_fields: dict | None = None,
+    cleanup_previous: bool = True,
+) -> str:
     mode = _photo_storage_mode()
+    payload_base = dict(extra_fields or {})
 
     if mode == "firestore":
-        photo_bytes, content_type = _encode_firestore_photo(path)
         document.set({
-            "photo_bytes": photo_bytes,
+            **payload_base,
+            "photo_bytes": encoded_bytes,
             "photo_content_type": content_type,
             "photo_object": firestore.DELETE_FIELD,
             "cloudinary_public_id": firestore.DELETE_FIELD,
@@ -412,10 +433,16 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> str:
         return "firestore"
 
     if mode == "cloudinary":
-        previous = document.get().to_dict() or {}
-        public_id, img_format, delivery_type, content_type = _cloudinary_upload_photo(record_id, path)
+        previous = (document.get().to_dict() or {}) if cleanup_previous else {}
+        public_id, img_format, delivery_type = _cloudinary_upload_bytes(
+            cloudinary_folder,
+            item_id,
+            encoded_bytes,
+            content_type,
+        )
         try:
             document.set({
+                **payload_base,
                 "cloudinary_public_id": public_id,
                 "cloudinary_format": img_format,
                 "cloudinary_type": delivery_type,
@@ -429,30 +456,24 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> str:
             except Exception:
                 pass
             raise
-        previous_id = previous.get("cloudinary_public_id")
-        if isinstance(previous_id, str) and previous_id and previous_id != public_id:
-            try:
-                _cloudinary_delete_photo(previous_id, str(previous.get("cloudinary_type") or delivery_type))
-            except Exception:
-                pass
+        if cleanup_previous:
+            previous_id = previous.get("cloudinary_public_id")
+            if isinstance(previous_id, str) and previous_id and previous_id != public_id:
+                try:
+                    _cloudinary_delete_photo(previous_id, str(previous.get("cloudinary_type") or delivery_type))
+                except Exception:
+                    pass
         return "cloudinary"
 
-    content_type = mimetypes.guess_type(path.name)[0] or {
-        ".jpg": "image/jpeg",
-        ".jpeg": "image/jpeg",
-        ".jp2": "image/jp2",
-    }.get(path.suffix.lower(), "application/octet-stream")
-    if not content_type.startswith("image/"):
-        raise RuntimeError("Định dạng ảnh DG2 không được hỗ trợ.")
-
     bucket = _storage_bucket()
-    previous = document.get().to_dict() or {}
-    object_name = f"cccd_photos/{record_id}/{uuid.uuid4().hex}"
+    previous = (document.get().to_dict() or {}) if cleanup_previous else {}
+    object_name = f"{storage_object_prefix}/{item_id}/{uuid.uuid4().hex}"
     blob = bucket.blob(object_name)
-    blob.upload_from_filename(str(path), content_type=content_type)
+    blob.upload_from_string(encoded_bytes, content_type=content_type)
 
     try:
         document.set({
+            **payload_base,
             "photo_object": object_name,
             "photo_content_type": content_type,
             "photo_bytes": firestore.DELETE_FIELD,
@@ -466,25 +487,17 @@ def save_cccd_photo(record_id: str, photo_path: Path) -> str:
         except Exception:
             pass
         raise
-    previous_object = previous.get("photo_object")
-    if isinstance(previous_object, str) and previous_object.startswith(f"cccd_photos/{record_id}/"):
-        try:
-            bucket.blob(previous_object).delete()
-        except Exception:
-            pass
+    if cleanup_previous:
+        previous_object = previous.get("photo_object")
+        if isinstance(previous_object, str) and previous_object.startswith(f"{storage_object_prefix}/{item_id}/"):
+            try:
+                bucket.blob(previous_object).delete()
+            except Exception:
+                pass
     return "storage"
 
 
-def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
-    """Đọc ảnh DG2 đã lưu từ Firestore, Cloudinary hoặc Cloud Storage."""
-    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
-        raise ValueError("Mã ảnh CCCD không hợp lệ.")
-    client, _firestore = _firestore_client()
-    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
-    snapshot = client.collection(collection).document(record_id).get()
-    if not snapshot.exists:
-        return None
-    data = snapshot.to_dict() or {}
+def _read_photo_from_document(data: dict, object_pattern: str) -> tuple[bytes, str] | None:
     photo_bytes = data.get("photo_bytes")
     if isinstance(photo_bytes, (bytes, bytearray)) and len(photo_bytes) > 0:
         return bytes(photo_bytes), data.get("photo_content_type") or "image/jpeg"
@@ -500,10 +513,8 @@ def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
     object_name = data.get("photo_object")
     if not object_name:
         return None
-    if not isinstance(object_name, str) or not re.fullmatch(
-        rf"cccd_photos/{record_id}/[0-9a-f]{{32}}", object_name
-    ):
-        raise RuntimeError("Đường dẫn ảnh CCCD trong Firestore không hợp lệ.")
+    if not isinstance(object_name, str) or not re.fullmatch(object_pattern, object_name):
+        raise RuntimeError("Đường dẫn ảnh trong Firestore không hợp lệ.")
 
     try:
         blob = _storage_bucket().blob(object_name)
@@ -512,6 +523,180 @@ def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
         return blob.download_as_bytes(), data.get("photo_content_type") or blob.content_type or "image/jpeg"
     except Exception:
         return None
+
+
+def save_cccd_photo(record_id: str, photo_path: Path) -> str:
+    """Lưu ảnh DG2 lên Firestore (miễn phí), Cloudinary hoặc Cloud Storage."""
+    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
+        raise ValueError("Mã CCCD không hợp lệ.")
+    path = Path(photo_path)
+    if not path.is_file():
+        raise RuntimeError("Không tìm thấy ảnh DG2 để tải lên Firebase.")
+
+    client, firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
+    document = client.collection(collection).document(record_id)
+    mode = _photo_storage_mode()
+
+    if mode in {"firestore", "cloudinary"}:
+        encoded_bytes, content_type = _encode_firestore_photo(path)
+        cloudinary_folder = _cloudinary_config()[3] if mode == "cloudinary" else "cccd_photos"
+        return _save_photo_to_document(
+            document,
+            firestore,
+            storage_object_prefix="cccd_photos",
+            cloudinary_folder=cloudinary_folder,
+            item_id=record_id,
+            encoded_bytes=encoded_bytes,
+            content_type=content_type,
+        )
+
+    content_type = mimetypes.guess_type(path.name)[0] or {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".jp2": "image/jp2",
+    }.get(path.suffix.lower(), "application/octet-stream")
+    if not content_type.startswith("image/"):
+        raise RuntimeError("Định dạng ảnh DG2 không được hỗ trợ.")
+    return _save_photo_to_document(
+        document,
+        firestore,
+        storage_object_prefix="cccd_photos",
+        cloudinary_folder="cccd_photos",
+        item_id=record_id,
+        encoded_bytes=path.read_bytes(),
+        content_type=content_type,
+    )
+
+
+def get_cccd_photo(record_id: str) -> tuple[bytes, str] | None:
+    """Đọc ảnh DG2 đã lưu từ Firestore, Cloudinary hoặc Cloud Storage."""
+    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
+        raise ValueError("Mã ảnh CCCD không hợp lệ.")
+    client, _firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
+    snapshot = client.collection(collection).document(record_id).get()
+    if not snapshot.exists:
+        return None
+    data = snapshot.to_dict() or {}
+    return _read_photo_from_document(data, rf"cccd_photos/{record_id}/[0-9a-f]{{32}}")
+
+
+def save_face_scan(
+    *,
+    scan_id: str,
+    record_id: str,
+    full_name: str,
+    document_number: str,
+    status: str,
+    matched: bool | None,
+    unlocked: bool,
+    score: float | None,
+    message: str,
+    frame_jpeg: bytes | None = None,
+) -> str | None:
+    """Lưu một lần quét khuôn mặt kèm ảnh camera lên Firestore / Cloudinary."""
+    if not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        raise ValueError("Mã lần quét mặt không hợp lệ.")
+    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
+        raise ValueError("Mã CCCD không hợp lệ.")
+
+    client, firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_FACE_HISTORY_COLLECTION", "cccd_face_scans")
+    document = client.collection(collection).document(scan_id)
+
+    metadata = {
+        "scan_id": scan_id,
+        "record_id": record_id,
+        "full_name": full_name or "",
+        "document_number": document_number or "",
+        "status": status,
+        "matched": matched,
+        "unlocked": bool(unlocked),
+        "score": round(float(score), 4) if score is not None else None,
+        "message": message or "",
+        "scanned_at": firestore.SERVER_TIMESTAMP,
+    }
+
+    if frame_jpeg:
+        encoded_bytes, content_type = _encode_photo_bytes(frame_jpeg, ".jpg")
+        mode = _photo_storage_mode()
+        base_folder = _cloudinary_config()[3] if mode == "cloudinary" else "cccd_photos"
+        return _save_photo_to_document(
+            document,
+            firestore,
+            storage_object_prefix="cccd_face_scans",
+            cloudinary_folder=f"{base_folder}_face_scans",
+            item_id=record_id,
+            encoded_bytes=encoded_bytes,
+            content_type=content_type,
+            extra_fields=metadata,
+            cleanup_previous=False,
+        )
+
+    document.set(metadata, merge=True)
+    return None
+
+
+def get_face_scan_photo(scan_id: str) -> tuple[bytes, str] | None:
+    """Đọc ảnh camera của một lần quét mặt đã lưu từ Firestore/Cloudinary/Storage."""
+    if not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        raise ValueError("Mã ảnh quét mặt không hợp lệ.")
+    client, _firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_FACE_HISTORY_COLLECTION", "cccd_face_scans")
+    snapshot = client.collection(collection).document(scan_id).get()
+    if not snapshot.exists:
+        return None
+    data = snapshot.to_dict() or {}
+    return _read_photo_from_document(data, r"cccd_face_scans/[0-9a-f]{64}/[0-9a-f]{32}")
+
+
+def list_face_scans_page(cursor: str | None = None, page_size: int = 20) -> dict:
+    """Lấy một trang lịch sử các lần quét mặt, mới nhất trước."""
+    if not 1 <= page_size <= 100:
+        raise ValueError("Số dòng mỗi trang phải nằm trong khoảng 1 đến 100.")
+    if cursor and not re.fullmatch(r"[0-9a-f]{32}", cursor):
+        raise ValueError("Cursor lịch sử quét mặt không hợp lệ.")
+
+    client, firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_FACE_HISTORY_COLLECTION", "cccd_face_scans")
+    collection_ref = client.collection(collection)
+    query = collection_ref.order_by("scanned_at", direction=firestore.Query.DESCENDING)
+    if cursor:
+        snapshot = collection_ref.document(cursor).get()
+        if not snapshot.exists:
+            raise ValueError("Không tìm thấy vị trí tiếp theo. Hãy tải lại lịch sử.")
+        query = query.start_after(snapshot)
+
+    snapshots = list(query.limit(page_size + 1).stream())
+    has_more = len(snapshots) > page_size
+    page = snapshots[:page_size]
+    records = []
+    for snapshot in page:
+        data = snapshot.to_dict() or {}
+        scanned_at = data.get("scanned_at")
+        has_face_photo = bool(
+            data.get("photo_bytes") or data.get("cloudinary_public_id") or data.get("photo_object")
+        )
+        records.append({
+            "scan_id": snapshot.id,
+            "record_id": data.get("record_id") or "",
+            "full_name": data.get("full_name") or "",
+            "document_number": data.get("document_number") or "",
+            "status": data.get("status") or "",
+            "matched": data.get("matched"),
+            "unlocked": bool(data.get("unlocked")),
+            "score": data.get("score"),
+            "message": data.get("message") or "",
+            "scanned_at": scanned_at.isoformat() if hasattr(scanned_at, "isoformat") else None,
+            "has_face_photo": has_face_photo,
+        })
+
+    return {
+        "items": records,
+        "has_more": has_more,
+        "next_cursor": page[-1].id if has_more and page else None,
+    }
 
 
 def list_cccd_page(cursor: str | None = None, page_size: int = 25) -> dict:

@@ -272,7 +272,24 @@
     .history-table tbody tr:last-child td { border-bottom: 0; }
     .history-name { color: var(--ink); font-weight: 700; }
     .history-thumb { display: block; width: 42px; height: 54px; border-radius: 7px; object-fit: cover; background: #edf3f1; }
+    .history-thumb-face { display: block; width: 58px; height: 54px; border-radius: 7px; object-fit: cover; background: #edf3f1; }
     .history-thumb-empty { display: grid; width: 62px; min-height: 42px; place-items: center; border-radius: 7px; background: #f1f5f3; color: var(--muted); font-size: .68rem; white-space: normal; text-align: center; }
+    .result-face-summary { padding-top: 18px; margin-bottom: 18px; }
+    .result-face-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .result-face-card { min-width: 0; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #f7fbf9; }
+    .result-face-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: .8rem; font-weight: 800; color: var(--ink); }
+    .result-face-frame { position: relative; display: flex; align-items: center; justify-content: center; height: 220px; overflow: hidden; border: 1px solid var(--line); border-radius: 9px; background: #edf3f1; }
+    .result-face-frame img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .result-face-frame img[hidden] { display: none; }
+    .result-face-empty { padding: 14px; color: var(--muted); font-size: .78rem; line-height: 1.45; text-align: center; }
+    .result-face-empty[hidden] { display: none; }
+    .result-face-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; font-size: .74rem; color: var(--muted); }
+    .scan-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; font-size: .71rem; font-weight: 750; background: #edf3f1; color: var(--muted); white-space: nowrap; }
+    .scan-badge.match { background: var(--mint); color: var(--green-dark); }
+    .scan-badge.mismatch, .scan-badge.error { background: #fff2f0; color: var(--error); }
+    .scan-badge.busy { background: #fff9e9; color: #725b2e; }
+    .history-filter-toggle.active { border-color: var(--green); background: var(--mint); color: var(--green-dark); }
+    .history-sub { display: block; margin-top: 2px; color: var(--muted); font-size: .74rem; font-weight: 500; white-space: normal; max-width: 240px; }
     .history-more { display: block; margin: 12px auto 0; }
     .history-more[hidden] { display: none; }
     .photo-wrap { width: 100%; aspect-ratio: 3 / 4; overflow: hidden; display: grid; place-items: center; border-radius: 12px; background: #edf3f1; color: var(--muted); text-align: center; font-size: .78rem; }
@@ -298,6 +315,8 @@
       .verification { margin: 0 16px 16px; padding: 16px; }
       .verification-steps { grid-template-columns: 1fr; }
       .face-compare { grid-template-columns: 1fr; }
+      .result-face-grid { grid-template-columns: 1fr; }
+      .result-face-frame { height: 200px; }
       .face-reference { height: 230px; }
       .face-compare-card .camera-preview img { max-height: 260px; }
       .verification-actions { grid-template-columns: 1fr; }
@@ -393,12 +412,65 @@
           <div class="result" id="result">
             <div class="result-head"><div><span class="step-kicker">Bước 3 · Xác thực khuôn mặt</span><h2>So sánh ảnh CCCD với camera</h2></div><div class="result-head-actions"><button type="button" class="close-door-btn" id="closeDoorButton" hidden>Đóng cửa ngay</button><button type="button" class="clear" id="faceDialogOpenButton" hidden>Hiện màn hình xác thực</button><button type="button" class="clear" id="clearButton">Quét thẻ khác</button></div></div>
             <div class="result-content">
+              <div class="result-face-summary" id="resultFaceSummary">
+                <div class="result-face-grid">
+                  <div class="result-face-card">
+                    <div class="result-face-head">
+                      <span>Ảnh chân dung CCCD</span>
+                      <span class="scan-badge" id="resultCardPhotoBadge">Chip NFC</span>
+                    </div>
+                    <div class="result-face-frame">
+                      <img id="resultCardPhoto" alt="Ảnh chân dung trích từ CCCD" hidden>
+                      <span class="result-face-empty" id="resultCardPhotoFallback">Chưa có ảnh chân dung trên thẻ.</span>
+                    </div>
+                    <div class="result-face-meta">
+                      <span id="resultCardPhotoCaption">Ảnh gốc đọc từ chip DG2.</span>
+                    </div>
+                  </div>
+                  <div class="result-face-card">
+                    <div class="result-face-head">
+                      <span>Ảnh quét mặt (Camera)</span>
+                      <span class="scan-badge" id="resultFaceBadge">Chưa quét</span>
+                    </div>
+                    <div class="result-face-frame">
+                      <img id="resultScannedFacePhoto" alt="Ảnh quét mặt từ camera Pi" hidden>
+                      <span class="result-face-empty" id="resultScannedFaceFallback">Chưa có ảnh quét mặt. Bật camera Pi để đối chiếu với ảnh CCCD.</span>
+                    </div>
+                    <div class="result-face-meta">
+                      <span id="resultFaceMeta">Đứng trước camera Pi để chụp & so khớp.</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <h3 class="card-data-heading">Thông tin CCCD đã đọc</h3>
               <div class="mrz-registration-status" id="mrzRegistrationStatus" role="status" aria-live="polite" hidden></div>
               <div class="photo-storage-status" id="photoStorageStatus" role="status" aria-live="polite" hidden></div>
               <div class="fields" id="fields"></div>
             </div>
             <details><summary>Xem MRZ gốc</summary><pre id="rawMrz"></pre></details>
+          </div>
+        </section>
+
+        <section class="panel history-panel" id="faceHistoryPanel" aria-labelledby="faceHistoryTitle">
+          <div class="history-head">
+            <div><h2 id="faceHistoryTitle">Lịch sử những lần quét mặt</h2><p>Đối chiếu ảnh CCCD với khung hình camera Pi ở từng lần xác thực gần nhất.</p></div>
+            <button type="button" id="faceHistoryToggle" aria-expanded="true">Thu gọn</button>
+          </div>
+          <div class="history-content" id="faceHistoryContent">
+            <div class="history-toolbar">
+              <label class="visually-hidden" for="faceHistorySearch">Lọc lịch sử quét mặt</label>
+              <input class="history-search" id="faceHistorySearch" type="search" placeholder="Lọc tên, số giấy tờ hoặc kết quả">
+              <button type="button" class="history-filter-toggle" id="faceHistoryScopeButton" aria-pressed="false" hidden>Chỉ thẻ đang xem</button>
+              <button type="button" id="faceHistoryRefresh">Tải lại</button>
+            </div>
+            <p class="history-status" id="faceHistoryStatus" role="status" aria-live="polite">Đang chờ tải lịch sử quét mặt.</p>
+            <div class="history-table-wrap">
+              <table class="history-table">
+                <thead><tr><th>Ảnh CCCD</th><th>Ảnh quét mặt</th><th>Họ và tên / Số CCCD</th><th>Kết quả &amp; Điểm</th><th>Thời gian</th></tr></thead>
+                <tbody id="faceHistoryRows"></tbody>
+              </table>
+            </div>
+            <button type="button" class="history-more" id="faceHistoryMore" hidden>Tải thêm lịch sử quét mặt</button>
           </div>
         </section>
 
@@ -482,6 +554,14 @@
     const closeMrzCameraButton = document.getElementById('closeMrzCameraButton');
     const faceReferenceImage = document.getElementById('faceReferenceImage');
     const faceReferenceFallback = document.getElementById('faceReferenceFallback');
+    const resultCardPhoto = document.getElementById('resultCardPhoto');
+    const resultCardPhotoFallback = document.getElementById('resultCardPhotoFallback');
+    const resultCardPhotoBadge = document.getElementById('resultCardPhotoBadge');
+    const resultCardPhotoCaption = document.getElementById('resultCardPhotoCaption');
+    const resultScannedFacePhoto = document.getElementById('resultScannedFacePhoto');
+    const resultScannedFaceFallback = document.getElementById('resultScannedFaceFallback');
+    const resultFaceBadge = document.getElementById('resultFaceBadge');
+    const resultFaceMeta = document.getElementById('resultFaceMeta');
     const faceVerificationState = document.getElementById('faceVerificationState');
     const cardFaceOverlay = document.getElementById('cardFaceOverlay');
     const liveFaceOverlay = document.getElementById('liveFaceOverlay');
@@ -522,6 +602,14 @@
     const historySearch = document.getElementById('historySearch');
     const historyRefresh = document.getElementById('historyRefresh');
     const historyMore = document.getElementById('historyMore');
+    const faceHistoryToggle = document.getElementById('faceHistoryToggle');
+    const faceHistoryContent = document.getElementById('faceHistoryContent');
+    const faceHistoryRows = document.getElementById('faceHistoryRows');
+    const faceHistoryStatus = document.getElementById('faceHistoryStatus');
+    const faceHistorySearch = document.getElementById('faceHistorySearch');
+    const faceHistoryScopeButton = document.getElementById('faceHistoryScopeButton');
+    const faceHistoryRefresh = document.getElementById('faceHistoryRefresh');
+    const faceHistoryMore = document.getElementById('faceHistoryMore');
     let polling = false;
     let cameraActive = false;
     let automaticAccessFlow = false;
@@ -545,11 +633,18 @@
     let cameraFrameBusy = false;
     let cameraFrameUrl = null;
     let displayedRecordId = null;
+    let lastLoadedFaceFrameVersion = null;
     let historyLoaded = false;
     let historyLoading = false;
     let historyCursor = null;
     let historyHasMore = false;
     let historyCount = 0;
+    let faceHistoryLoaded = false;
+    let faceHistoryLoading = false;
+    let faceHistoryCursor = null;
+    let faceHistoryHasMore = false;
+    let faceHistoryCount = 0;
+    let faceHistoryOnlyCurrentCard = false;
 
     const MRZ_HISTORY_KEY = 'cccd_mrz_history_v1';
     const MRZ_DISMISSED_KEY = 'cccd_mrz_dismissed_v1';
@@ -836,6 +931,9 @@
       currentTask = task;
       taskScreens.forEach((screen, index) => { screen.hidden = index + 1 !== task; });
       updateWorkflow();
+      if (task === 3 && !faceHistoryLoaded && !faceHistoryLoading) {
+        loadFaceHistory(true);
+      }
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -883,11 +981,184 @@
         .replace(/đ/g, 'd');
     }
 
-    function formatHistoryTime(value) {
+    function formatHistoryTime(value, withSeconds = false) {
       if (!value) return '—';
       const date = new Date(value);
       if (Number.isNaN(date.getTime())) return '—';
-      return new Intl.DateTimeFormat('vi-VN', { dateStyle: 'short', timeStyle: 'short' }).format(date);
+      return new Intl.DateTimeFormat('vi-VN', {
+        dateStyle: 'short',
+        timeStyle: withSeconds ? 'medium' : 'short',
+      }).format(date);
+    }
+
+    function faceOutcomeMeta(item) {
+      const status = String((item && item.status) || '');
+      if (status === 'door_opened' || (item && item.unlocked)) {
+        return ['match', 'Đã khớp · mở cửa'];
+      }
+      if (status === 'face_matched' || (item && item.matched === true)) {
+        return ['match', 'Đã khớp'];
+      }
+      if (status === 'face_mismatch' || (item && item.matched === false)) {
+        return ['mismatch', 'Chưa khớp'];
+      }
+      if (status === 'verifying_face') {
+        return ['busy', 'Đang đối chiếu'];
+      }
+      if (status === 'face_error') {
+        return ['error', 'Lỗi quét mặt'];
+      }
+      return ['', 'Chờ quét mặt'];
+    }
+
+    function filterFaceHistoryRows() {
+      const query = normalizeHistoryText(faceHistorySearch.value.trim());
+      let visibleCount = 0;
+      faceHistoryRows.querySelectorAll('tr[data-face-history-row]').forEach((row) => {
+        const matchesQuery = !query || normalizeHistoryText(row.dataset.search).includes(query);
+        const matchesRecord = !faceHistoryOnlyCurrentCard || !displayedRecordId || row.dataset.recordId === displayedRecordId;
+        const visible = matchesQuery && matchesRecord;
+        row.hidden = !visible;
+        if (visible) visibleCount += 1;
+      });
+      if (query || faceHistoryOnlyCurrentCard) {
+        faceHistoryStatus.textContent = `Hiển thị ${visibleCount} / ${faceHistoryCount} lần quét mặt đã tải.`;
+      } else if (!faceHistoryCount) {
+        faceHistoryStatus.textContent = 'Chưa có lần quét mặt nào được ghi nhận.';
+      } else {
+        faceHistoryStatus.textContent = faceHistoryHasMore
+          ? `Đã tải ${faceHistoryCount} lần quét mặt gần nhất.`
+          : `Đã tải tất cả ${faceHistoryCount} lần quét mặt.`;
+      }
+    }
+
+    function appendFaceHistoryRows(items) {
+      items.forEach((item) => {
+        const row = document.createElement('tr');
+        row.dataset.faceHistoryRow = 'true';
+        row.dataset.recordId = item.record_id || '';
+        const [badgeKind, badgeLabel] = faceOutcomeMeta(item);
+        row.dataset.search = `${item.full_name || ''} ${item.document_number || ''} ${badgeLabel} ${item.message || ''}`;
+
+        const cardCell = document.createElement('td');
+        if (item.record_id) {
+          const cardImg = document.createElement('img');
+          cardImg.className = 'history-thumb';
+          cardImg.alt = 'Ảnh CCCD';
+          cardImg.loading = 'lazy';
+          cardImg.src = `/api/history/photo/${encodeURIComponent(item.record_id)}`;
+          cardImg.onerror = () => {
+            if (displayedRecordId && item.record_id === displayedRecordId && !cardImg.dataset.triedLive) {
+              cardImg.dataset.triedLive = '1';
+              cardImg.src = `/api/photo?v=${Date.now()}`;
+              return;
+            }
+            const fallback = document.createElement('span');
+            fallback.className = 'history-thumb-empty';
+            fallback.textContent = 'Chưa có ảnh';
+            cardCell.replaceChildren(fallback);
+          };
+          cardCell.append(cardImg);
+        } else {
+          const fallback = document.createElement('span');
+          fallback.className = 'history-thumb-empty';
+          fallback.textContent = 'Chưa có ảnh';
+          cardCell.append(fallback);
+        }
+        row.append(cardCell);
+
+        const faceCell = document.createElement('td');
+        if (item.scan_id && item.has_face_photo !== false) {
+          const faceImg = document.createElement('img');
+          faceImg.className = 'history-thumb-face';
+          faceImg.alt = 'Ảnh quét mặt từ camera';
+          faceImg.loading = 'lazy';
+          faceImg.src = `/api/face/history/photo/${encodeURIComponent(item.scan_id)}`;
+          faceImg.onerror = () => {
+            const fallback = document.createElement('span');
+            fallback.className = 'history-thumb-empty';
+            fallback.textContent = 'Không có ảnh';
+            faceCell.replaceChildren(fallback);
+          };
+          faceCell.append(faceImg);
+        } else {
+          const fallback = document.createElement('span');
+          fallback.className = 'history-thumb-empty';
+          fallback.textContent = 'Chưa lưu ảnh';
+          faceCell.append(fallback);
+        }
+        row.append(faceCell);
+
+        const personCell = document.createElement('td');
+        const nameEl = document.createElement('div');
+        nameEl.className = 'history-name';
+        nameEl.textContent = item.full_name || '—';
+        const docEl = document.createElement('span');
+        docEl.className = 'history-sub';
+        docEl.textContent = item.document_number ? `Số: ${item.document_number}` : '—';
+        personCell.append(nameEl, docEl);
+        row.append(personCell);
+
+        const resultCell = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = `scan-badge ${badgeKind}`.trim();
+        const hasScore = typeof item.score === 'number' && Number.isFinite(item.score);
+        badge.textContent = hasScore ? `${badgeLabel} · ${item.score.toFixed(3)}` : badgeLabel;
+        resultCell.append(badge);
+        if (item.message) {
+          const noteEl = document.createElement('span');
+          noteEl.className = 'history-sub';
+          noteEl.textContent = item.message;
+          resultCell.append(noteEl);
+        }
+        row.append(resultCell);
+
+        const timeCell = document.createElement('td');
+        timeCell.textContent = formatHistoryTime(item.scanned_at, true);
+        row.append(timeCell);
+
+        faceHistoryRows.append(row);
+      });
+      faceHistoryCount += items.length;
+      filterFaceHistoryRows();
+    }
+
+    async function loadFaceHistory(reset = false) {
+      if (faceHistoryLoading) return;
+      faceHistoryLoading = true;
+      faceHistoryRefresh.disabled = true;
+      faceHistoryMore.disabled = true;
+      if (reset) {
+        faceHistoryCursor = null;
+        faceHistoryHasMore = false;
+        faceHistoryCount = 0;
+        faceHistoryRows.replaceChildren();
+        faceHistoryStatus.textContent = 'Đang tải lịch sử quét mặt…';
+      } else {
+        faceHistoryStatus.textContent = 'Đang tải thêm lịch sử quét mặt…';
+      }
+
+      try {
+        const params = new URLSearchParams();
+        if (faceHistoryCursor) params.set('cursor', faceHistoryCursor);
+        if (faceHistoryOnlyCurrentCard && displayedRecordId) params.set('record_id', displayedRecordId);
+        const queryString = params.toString() ? `?${params.toString()}` : '';
+        const response = await fetch(`/api/face/history${queryString}`, { cache: 'no-store' });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Không tải được lịch sử quét mặt.');
+        appendFaceHistoryRows(Array.isArray(payload.items) ? payload.items : []);
+        faceHistoryCursor = payload.next_cursor || null;
+        faceHistoryHasMore = Boolean(payload.has_more && faceHistoryCursor);
+        faceHistoryLoaded = true;
+        faceHistoryMore.hidden = !faceHistoryHasMore;
+        filterFaceHistoryRows();
+      } catch (error) {
+        faceHistoryStatus.textContent = error.message || 'Không tải được lịch sử quét mặt.';
+      } finally {
+        faceHistoryLoading = false;
+        faceHistoryRefresh.disabled = false;
+        faceHistoryMore.disabled = false;
+      }
     }
 
     function filterHistoryRows() {
@@ -1047,6 +1318,7 @@
         progressBar.style.width = '25%';
       }
       if (state.data && ['done', 'verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened', 'door_closed'].includes(state.status)) showResult(state);
+      else updateResultFaceSummary(state);
       if (state.status === 'done' && historyLoaded && !historyContent.hidden) loadHistory(true);
       if (state.status === 'idle') {
         result.style.display = 'none';
@@ -1054,6 +1326,78 @@
       }
       updateFaceControls();
       updateWorkflow();
+    }
+
+    function resetResultFaceSummary() {
+      lastLoadedFaceFrameVersion = null;
+      resultCardPhoto.hidden = true;
+      resultCardPhoto.removeAttribute('src');
+      resultCardPhotoFallback.hidden = false;
+      resultCardPhotoBadge.className = 'scan-badge';
+      resultCardPhotoBadge.textContent = 'Chip NFC';
+      resultCardPhotoCaption.textContent = 'Ảnh gốc đọc từ chip DG2.';
+      resultScannedFacePhoto.hidden = true;
+      resultScannedFacePhoto.removeAttribute('src');
+      resultScannedFaceFallback.hidden = false;
+      resultFaceBadge.className = 'scan-badge';
+      resultFaceBadge.textContent = 'Chưa quét';
+      resultFaceMeta.textContent = 'Đứng trước camera Pi để chụp & so khớp.';
+      faceHistoryScopeButton.hidden = !displayedRecordId;
+    }
+
+    function updateResultFaceSummary(state) {
+      if (!state) return;
+      if (state.photo_in_firebase) {
+        resultCardPhotoBadge.className = 'scan-badge match';
+        resultCardPhotoBadge.textContent = state.photo_storage === 'cloudinary'
+          ? 'Cloudinary'
+          : state.photo_storage === 'storage'
+            ? 'Storage'
+            : 'Firestore';
+        resultCardPhotoCaption.textContent = 'Ảnh chân dung đọc từ chip & đã lưu an toàn.';
+      } else if (state.can_verify_face === false) {
+        resultCardPhotoBadge.className = 'scan-badge error';
+        resultCardPhotoBadge.textContent = 'Thiếu ảnh';
+        resultCardPhotoCaption.textContent = 'Chip không trích xuất được ảnh DG2.';
+      }
+
+      if (state.has_face_frame && state.face_frame_version && lastLoadedFaceFrameVersion !== state.face_frame_version) {
+        lastLoadedFaceFrameVersion = state.face_frame_version;
+        resultScannedFacePhoto.onload = () => {
+          resultScannedFacePhoto.hidden = false;
+          resultScannedFaceFallback.hidden = true;
+        };
+        resultScannedFacePhoto.onerror = () => {
+          resultScannedFacePhoto.hidden = true;
+          resultScannedFaceFallback.hidden = false;
+        };
+        resultScannedFacePhoto.src = `/api/face/last-frame?v=${encodeURIComponent(`${state.face_frame_version}-${Date.now()}`)}`;
+      }
+
+      const [badgeKind, badgeLabel] = faceOutcomeMeta({
+        status: state.status,
+        matched: state.face_matched,
+        unlocked: state.status === 'door_opened',
+      });
+      resultFaceBadge.className = `scan-badge ${badgeKind}`.trim();
+      resultFaceBadge.textContent = badgeLabel;
+
+      const scoreText = typeof state.face_score === 'number' && Number.isFinite(state.face_score)
+        ? `Điểm: ${state.face_score.toFixed(3)}`
+        : '';
+      const timeText = state.last_face_scan_at ? formatHistoryTime(state.last_face_scan_at, true) : '';
+      if (scoreText || timeText) {
+        resultFaceMeta.textContent = [scoreText, timeText].filter(Boolean).join(' · ');
+      } else if (state.status === 'verifying_face') {
+        resultFaceMeta.textContent = 'Đang đối chiếu khuôn mặt…';
+      } else if (state.status === 'face_error') {
+        resultFaceMeta.textContent = state.message || 'Chưa nhận diện được khuôn mặt từ camera.';
+      } else if (canVerifyFace) {
+        resultFaceMeta.textContent = 'Đứng trước camera Pi để chụp & so khớp.';
+      } else {
+        resultFaceMeta.textContent = 'Cần ảnh DG2 trên CCCD để đối chiếu.';
+      }
+      faceHistoryScopeButton.hidden = !displayedRecordId;
     }
 
     function updateFaceVerificationStatus(state) {
@@ -1167,7 +1511,20 @@
           faceReferenceFallback.hidden = false;
         };
         faceReferenceImage.src = `/api/photo?v=${Date.now()}`;
+        resultCardPhoto.hidden = false;
+        resultCardPhotoFallback.hidden = true;
+        resultCardPhoto.onload = () => {
+          resultCardPhoto.hidden = false;
+          resultCardPhotoFallback.hidden = true;
+        };
+        resultCardPhoto.onerror = () => {
+          resultCardPhoto.hidden = true;
+          resultCardPhotoFallback.hidden = false;
+        };
+        resultCardPhoto.src = `/api/photo?v=${Date.now()}`;
+        if (faceHistoryOnlyCurrentCard) loadFaceHistory(true);
       }
+      updateResultFaceSummary(state);
       updateMrzRegistrationStatus(state);
       verificationHint.textContent = canVerifyFace
         ? 'Camera Pi sẽ tự bật sau khi quét chip. Để trang web mở, đứng trước camera và nhìn thẳng; không cần nhìn màn hình hay bấm nút xác thực.'
@@ -1264,6 +1621,8 @@
       cccdSaved = false;
       canVerifyFace = false;
       faceDialogRecordId = null;
+      displayedRecordId = null;
+      resetResultFaceSummary();
       clearCameraPreview();
       clearFaceLandmarks();
       result.style.display = 'none';
@@ -1680,8 +2039,14 @@
           status,
           door_is_open: payload.door_is_open,
           door_remaining_seconds: payload.door_remaining_seconds,
+          face_matched: Boolean(payload.matched),
+          face_score: payload.score,
+          has_face_frame: true,
+          face_frame_version: Date.now(),
+          last_face_scan_at: new Date().toISOString(),
           message: payload.message
         });
+        loadFaceHistory(true);
         if (payload.unlocked || payload.matched) {
           await stopFaceCamera(true);
           if (payload.door_is_open) pollStatus();
@@ -1692,6 +2057,10 @@
           if (faceCameraActive) await stopFaceCamera();
         }
         setStatus({ status: 'face_error', message: error.message });
+        fetch('/api/status', { cache: 'no-store' })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((latest) => { if (latest) updateResultFaceSummary(latest); })
+          .catch(() => {});
       } finally {
         faceVerificationInFlight = false;
         scheduleAutomaticFaceVerification(1000);
@@ -1705,6 +2074,23 @@
       if (faceCameraActive) {
         fetch('/api/face/camera/stop', { method: 'POST', keepalive: true, cache: 'no-store' }).catch(() => {});
       }
+    });
+
+    faceHistoryToggle.addEventListener('click', () => {
+      const opening = faceHistoryContent.hidden;
+      faceHistoryContent.hidden = !opening;
+      faceHistoryToggle.setAttribute('aria-expanded', String(opening));
+      faceHistoryToggle.textContent = opening ? 'Thu gọn' : 'Xem danh sách';
+      if (opening && !faceHistoryLoaded) loadFaceHistory(true);
+    });
+    faceHistoryRefresh.addEventListener('click', () => loadFaceHistory(true));
+    faceHistoryMore.addEventListener('click', () => loadFaceHistory(false));
+    faceHistorySearch.addEventListener('input', filterFaceHistoryRows);
+    faceHistoryScopeButton.addEventListener('click', () => {
+      faceHistoryOnlyCurrentCard = !faceHistoryOnlyCurrentCard;
+      faceHistoryScopeButton.classList.toggle('active', faceHistoryOnlyCurrentCard);
+      faceHistoryScopeButton.setAttribute('aria-pressed', String(faceHistoryOnlyCurrentCard));
+      loadFaceHistory(true);
     });
 
     historyToggle.addEventListener('click', () => {
@@ -1727,6 +2113,10 @@
       keyInput.value = '';
       faceDialogRecordId = null;
       displayedRecordId = null;
+      faceHistoryOnlyCurrentCard = false;
+      faceHistoryScopeButton.classList.remove('active');
+      faceHistoryScopeButton.setAttribute('aria-pressed', 'false');
+      resetResultFaceSummary();
       mrzReady = false;
       canVerifyFace = false;
       showTask(1);
