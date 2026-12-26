@@ -222,6 +222,25 @@ class ScanManager:
             return frame, "image/jpeg"
         return None
 
+    def delete_face_history_item(self, scan_id: str) -> bool:
+        if not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+            raise ValueError("Mã lần quét mặt không hợp lệ.")
+
+        removed_local = False
+        with self._lock:
+            before = len(self._face_history)
+            self._face_history = [
+                item for item in self._face_history if str(item.get("scan_id") or "") != scan_id
+            ]
+            removed_local = len(self._face_history) != before
+            if self._face_history_frames.pop(scan_id, None) is not None:
+                removed_local = True
+
+        from .firebase_store import delete_face_scan
+
+        removed_remote = delete_face_scan(scan_id)
+        return removed_local or removed_remote
+
     def list_face_history(
         self,
         *,
@@ -948,6 +967,42 @@ class WebHandler(BaseHTTPRequestHandler):
                     "message": f"Đã điều khiển {actuator} đóng cửa.",
                 },
             )
+        elif path == "/api/face/history/delete":
+            scan_id = payload.get("scan_id")
+            if not isinstance(scan_id, str) or not scan_id.strip():
+                self._send_json(400, {"error": "Thiếu mã lần quét mặt cần xóa."})
+                return
+            try:
+                deleted = self.server.scan_manager.delete_face_history_item(scan_id.strip())
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(503, {"error": f"Không xóa được lần quét mặt: {exc}"})
+                return
+            if not deleted:
+                self._send_json(404, {"error": "Không tìm thấy lần quét mặt này hoặc đã bị xóa."})
+                return
+            self._send_json(200, {"deleted": True, "scan_id": scan_id.strip(), "message": "Đã xóa lần quét mặt."})
+        elif path == "/api/history/delete":
+            record_id = payload.get("record_id")
+            if not isinstance(record_id, str) or not record_id.strip():
+                self._send_json(400, {"error": "Thiếu mã CCCD cần xóa."})
+                return
+            try:
+                from .firebase_store import delete_cccd
+
+                deleted = delete_cccd(record_id.strip())
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._send_json(503, {"error": f"Không xóa được CCCD: {exc}"})
+                return
+            if not deleted:
+                self._send_json(404, {"error": "Không tìm thấy CCCD này hoặc đã bị xóa."})
+                return
+            self._send_json(200, {"deleted": True, "record_id": record_id.strip(), "message": "Đã xóa CCCD khỏi Firebase."})
         elif path == "/api/clear":
             self.server.scan_manager.clear()
             self._send_json(200, {"message": "Đã xóa thông tin khỏi trang."})

@@ -32,7 +32,22 @@
     .eyebrow { color: var(--green); font-size: .76rem; font-weight: 800; letter-spacing: .14em; text-transform: uppercase; }
     h1 { margin: 10px 0 9px; font-size: clamp(2rem, 5vw, 3.3rem); letter-spacing: -.045em; line-height: 1.05; }
     .intro { max-width: 660px; margin: 0; color: var(--muted); line-height: 1.65; }
-    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 24px; }
+    .main-tabs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+    .main-tab { flex: 1 1 240px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 16px; border: 1px solid var(--line); border-radius: 15px; background: var(--white); color: var(--ink); font: inherit; cursor: pointer; text-align: left; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
+    .main-tab strong { display: block; font-size: .98rem; color: var(--ink); }
+    .main-tab span { display: block; font-size: .82rem; font-weight: 500; color: var(--muted); margin-top: 2px; }
+    .main-tab[aria-selected="true"] { border-color: var(--green); background: var(--mint); box-shadow: 0 10px 24px rgba(15, 118, 110, .09); }
+    .main-tab[aria-selected="true"] strong { color: var(--green-dark); }
+    .tab-pill { flex: 0 0 auto; padding: 4px 10px; border-radius: 999px; font-size: .78rem; font-weight: 700; background: #edf3f0; color: var(--muted); }
+    .main-tab[aria-selected="true"] .tab-pill { background: var(--green); color: #fff; }
+    .manage-screen { margin-top: 18px; display: grid; gap: 16px; }
+    .manage-screen[hidden] { display: none; }
+    .manage-door-card { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; padding: 18px 20px; border-radius: 18px; background: var(--white); border: 1px solid var(--line); box-shadow: 0 14px 36px rgba(19, 34, 31, .05); }
+    .manage-door-card[data-open="true"] { background: #ecfdf5; border-color: #99f6e4; }
+    .manage-door-title { display: block; font-size: 1rem; color: var(--ink); }
+    .manage-door-desc { margin: 4px 0 0; font-size: .9rem; color: var(--muted); }
+    .manage-door-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+    .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
     .step { display: flex; gap: 12px; min-width: 0; padding: 15px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.82); color: var(--muted); transition: border-color .15s, background .15s; }
     .step.current { border-color: var(--green); background: #fff; box-shadow: 0 0 0 3px rgba(18,106,91,.08); }
     .step.complete { border-color: #b6d9cd; background: var(--mint); }
@@ -289,6 +304,9 @@
     .scan-badge.mismatch, .scan-badge.error { background: #fff2f0; color: var(--error); }
     .scan-badge.busy { background: #fff9e9; color: #725b2e; }
     .history-filter-toggle.active { border-color: var(--green); background: var(--mint); color: var(--green-dark); }
+    .history-delete-btn { min-height: 32px; padding: 5px 10px; border: 1px solid #e7c5c2; border-radius: 7px; background: #fff5f4; color: var(--error); font-size: .76rem; font-weight: 700; cursor: pointer; }
+    .history-delete-btn:hover:not(:disabled) { border-color: var(--error); background: var(--error); color: #fff; }
+    .history-delete-btn:disabled { opacity: .6; cursor: wait; }
     .history-sub { display: block; margin-top: 2px; color: var(--muted); font-size: .74rem; font-weight: 500; white-space: normal; max-width: 240px; }
     .history-more { display: block; margin: 12px auto 0; }
     .history-more[hidden] { display: none; }
@@ -348,6 +366,24 @@
     <h1>Đọc thông tin CCCD</h1>
     <p class="intro">Đọc CCCD bằng NFC, lưu thông tin lên Firebase, rồi xác thực khuôn mặt trước khi điều khiển chốt cửa.</p>
 
+    <nav class="main-tabs" role="tablist" aria-label="Chế độ sử dụng">
+      <button type="button" class="main-tab" id="scanTabButton" role="tab" aria-selected="true" aria-controls="scanScreen">
+        <div>
+          <strong>Quét thẻ &amp; Mở cửa</strong>
+          <span>Đọc MRZ, quét chip NFC và đối chiếu khuôn mặt</span>
+        </div>
+        <span class="tab-pill">Quét thẻ</span>
+      </button>
+      <button type="button" class="main-tab" id="manageTabButton" role="tab" aria-selected="false" aria-controls="manageScreen">
+        <div>
+          <strong>Quản lý &amp; Lịch sử</strong>
+          <span>Danh sách CCCD, ảnh quét mặt, xóa bản ghi &amp; chốt cửa</span>
+        </div>
+        <span class="tab-pill" id="manageTabBadge">Quản lý</span>
+      </button>
+    </nav>
+
+    <div id="scanScreen" role="tabpanel" aria-labelledby="scanTabButton">
     <nav class="steps" aria-label="Các bước mở cửa">
       <div class="step current" id="flowStep1" aria-current="step">
         <span class="step-number">1</span>
@@ -450,6 +486,21 @@
             <details><summary>Xem MRZ gốc</summary><pre id="rawMrz"></pre></details>
           </div>
         </section>
+      </section>
+    </div>
+    </div>
+
+    <section class="manage-screen" id="manageScreen" role="tabpanel" aria-labelledby="manageTabButton" hidden>
+      <div class="manage-door-card" id="manageDoorCard" data-open="false">
+        <div>
+          <strong class="manage-door-title" id="manageDoorStatusTitle">Trạng thái cửa: Đang đóng</strong>
+          <p class="manage-door-desc" id="manageDoorStatusDesc">Quản lý danh sách CCCD đã lưu, lịch sử quét khuôn mặt và xóa các bản ghi không cần thiết.</p>
+        </div>
+        <div class="manage-door-actions">
+          <button type="button" class="close-door-btn" id="manageCloseDoorButton" hidden>Đóng cửa ngay</button>
+          <button type="button" class="ghost-btn" id="manageRefreshAllButton">Tải lại tất cả</button>
+        </div>
+      </div>
 
         <section class="panel history-panel" id="faceHistoryPanel" aria-labelledby="faceHistoryTitle">
           <div class="history-head">
@@ -466,7 +517,7 @@
             <p class="history-status" id="faceHistoryStatus" role="status" aria-live="polite">Đang chờ tải lịch sử quét mặt.</p>
             <div class="history-table-wrap">
               <table class="history-table">
-                <thead><tr><th>Ảnh CCCD</th><th>Ảnh quét mặt</th><th>Họ và tên / Số CCCD</th><th>Kết quả &amp; Điểm</th><th>Thời gian</th></tr></thead>
+                <thead><tr><th>Ảnh CCCD</th><th>Ảnh quét mặt</th><th>Họ và tên / Số CCCD</th><th>Kết quả &amp; Điểm</th><th>Thời gian</th><th>Thao tác</th></tr></thead>
                 <tbody id="faceHistoryRows"></tbody>
               </table>
             </div>
@@ -477,9 +528,9 @@
         <section class="panel history-panel" aria-labelledby="historyTitle">
           <div class="history-head">
             <div><h2 id="historyTitle">CCCD đã lưu trên Firebase</h2><p>Mỗi CCCD hiện một dòng, kèm ảnh và thời điểm lưu gần nhất. Thẻ cũ cần quét lại để tải ảnh lên.</p></div>
-            <button type="button" id="historyToggle" aria-expanded="false">Xem danh sách</button>
+            <button type="button" id="historyToggle" aria-expanded="true">Thu gọn</button>
           </div>
-          <div class="history-content" id="historyContent" hidden>
+          <div class="history-content" id="historyContent">
             <div class="history-toolbar">
               <label class="visually-hidden" for="historySearch">Lọc danh sách CCCD đã tải</label>
               <input class="history-search" id="historySearch" type="search" placeholder="Lọc tên hoặc số giấy tờ đã tải">
@@ -488,15 +539,14 @@
             <p class="history-status" id="historyStatus" role="status" aria-live="polite">Đang chờ tải danh sách.</p>
             <div class="history-table-wrap">
               <table class="history-table">
-                <thead><tr><th>Ảnh chân dung</th><th>Họ và tên</th><th>Số giấy tờ</th><th>Ngày sinh</th><th>Ngày hết hạn</th><th>Lưu gần nhất</th></tr></thead>
+                <thead><tr><th>Ảnh chân dung</th><th>Họ và tên</th><th>Số giấy tờ</th><th>Ngày sinh</th><th>Ngày hết hạn</th><th>Lưu gần nhất</th><th>Thao tác</th></tr></thead>
                 <tbody id="historyRows"></tbody>
               </table>
             </div>
             <button type="button" class="history-more" id="historyMore" hidden>Tải thêm CCCD</button>
           </div>
         </section>
-      </section>
-    </div>
+    </section>
 
     <p class="privacy">Ảnh webcam chỉ xử lý trên Pi, ảnh tải từ điện thoại chỉ xử lý tạm thời; gợi ý MRZ được lưu cục bộ trên trình duyệt này.</p>
   </main>
@@ -595,6 +645,16 @@
     const faceCameraButton = document.getElementById('faceCameraButton');
     const closeDoorButton = document.getElementById('closeDoorButton');
     const closeDoorDialogButton = document.getElementById('closeDoorDialogButton');
+    const scanTabButton = document.getElementById('scanTabButton');
+    const manageTabButton = document.getElementById('manageTabButton');
+    const manageTabBadge = document.getElementById('manageTabBadge');
+    const scanScreen = document.getElementById('scanScreen');
+    const manageScreen = document.getElementById('manageScreen');
+    const manageDoorCard = document.getElementById('manageDoorCard');
+    const manageDoorStatusTitle = document.getElementById('manageDoorStatusTitle');
+    const manageDoorStatusDesc = document.getElementById('manageDoorStatusDesc');
+    const manageCloseDoorButton = document.getElementById('manageCloseDoorButton');
+    const manageRefreshAllButton = document.getElementById('manageRefreshAllButton');
     const historyToggle = document.getElementById('historyToggle');
     const historyContent = document.getElementById('historyContent');
     const historyRows = document.getElementById('historyRows');
@@ -627,6 +687,7 @@
     let doorClosingInFlight = false;
     let currentStatus = 'idle';
     let currentTask = 1;
+    let activeTab = 'scan';
     let mrzReady = false;
     let mrzKeyDraft = '';
     let cccdSaved = false;
@@ -934,7 +995,21 @@
       if (task === 3 && !faceHistoryLoaded && !faceHistoryLoading) {
         loadFaceHistory(true);
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (activeTab === 'scan') window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function setActiveTab(tab, options = {}) {
+      activeTab = tab === 'manage' ? 'manage' : 'scan';
+      const isManage = activeTab === 'manage';
+      scanScreen.hidden = isManage;
+      manageScreen.hidden = !isManage;
+      scanTabButton.setAttribute('aria-selected', String(!isManage));
+      manageTabButton.setAttribute('aria-selected', String(isManage));
+      if (isManage) {
+        if (!faceHistoryLoaded && !faceHistoryLoading) loadFaceHistory(true);
+        if (!historyLoaded && !historyLoading) loadHistory(true);
+      }
+      if (options.scroll !== false) window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
     function updateFaceControls() {
@@ -951,12 +1026,24 @@
         : doorRemainingSeconds > 0
           ? `Đóng cửa ngay (${doorRemainingSeconds}s)`
           : 'Đóng cửa ngay';
-      [closeDoorButton, closeDoorDialogButton].forEach((btn) => {
+      [closeDoorButton, closeDoorDialogButton, manageCloseDoorButton].forEach((btn) => {
         if (!btn) return;
         btn.hidden = !doorIsOpen;
         btn.disabled = doorClosingInFlight;
         btn.textContent = closeLabel;
       });
+      if (manageDoorCard) {
+        manageDoorCard.dataset.open = doorIsOpen ? 'true' : 'false';
+        manageDoorStatusTitle.textContent = doorIsOpen
+          ? (doorRemainingSeconds > 0 ? `Trạng thái cửa: Đang mở (còn ${doorRemainingSeconds}s tự đóng)` : 'Trạng thái cửa: Đang mở')
+          : 'Trạng thái cửa: Đang đóng';
+        manageDoorStatusDesc.textContent = doorIsOpen
+          ? 'Cửa đang mở khóa. Bạn có thể bấm Đóng cửa ngay tại đây hoặc đợi hệ thống tự khóa.'
+          : 'Quản lý danh sách CCCD đã lưu, lịch sử quét khuôn mặt và xóa các bản ghi không cần thiết.';
+        manageTabBadge.textContent = doorIsOpen
+          ? (doorRemainingSeconds > 0 ? `Cửa mở · ${doorRemainingSeconds}s` : 'Cửa đang mở')
+          : 'Quản lý';
+      }
     }
 
     function openFaceDialog() {
@@ -1117,10 +1204,49 @@
         timeCell.textContent = formatHistoryTime(item.scanned_at, true);
         row.append(timeCell);
 
+        const actionCell = document.createElement('td');
+        if (item.scan_id) {
+          const deleteBtn = document.createElement('button');
+          deleteBtn.type = 'button';
+          deleteBtn.className = 'history-delete-btn';
+          deleteBtn.textContent = 'Xóa';
+          deleteBtn.addEventListener('click', () => deleteFaceHistoryItem(item, row, deleteBtn));
+          actionCell.append(deleteBtn);
+        } else {
+          actionCell.textContent = '—';
+        }
+        row.append(actionCell);
+
         faceHistoryRows.append(row);
       });
       faceHistoryCount += items.length;
       filterFaceHistoryRows();
+    }
+
+    async function deleteFaceHistoryItem(item, row, button) {
+      const label = item.full_name || item.document_number || 'lần quét mặt này';
+      if (!window.confirm(`Xóa lần quét mặt của "${label}"? Ảnh lưu kèm trên Cloudinary/Firebase cũng sẽ bị xóa.`)) {
+        return;
+      }
+      button.disabled = true;
+      button.textContent = 'Đang xóa…';
+      try {
+        const response = await fetchWithTimeout('/api/face/history/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ scan_id: item.scan_id }),
+        }, 8000);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Không xóa được lần quét mặt.');
+        row.remove();
+        faceHistoryCount = Math.max(0, faceHistoryCount - 1);
+        filterFaceHistoryRows();
+      } catch (error) {
+        faceHistoryStatus.textContent = error.message || 'Không xóa được lần quét mặt.';
+        button.disabled = false;
+        button.textContent = 'Xóa';
+      }
     }
 
     async function loadFaceHistory(reset = false) {
@@ -1219,10 +1345,49 @@
           if (index === 0) cell.className = 'history-name';
           row.append(cell);
         });
+        const recordId = item.record_id || item.photo_id;
+        const actionCell = document.createElement('td');
+        if (recordId) {
+          const deleteBtn = document.createElement('button');
+          deleteBtn.type = 'button';
+          deleteBtn.className = 'history-delete-btn';
+          deleteBtn.textContent = 'Xóa';
+          deleteBtn.addEventListener('click', () => deleteHistoryItem({ ...item, record_id: recordId }, row, deleteBtn));
+          actionCell.append(deleteBtn);
+        } else {
+          actionCell.textContent = '—';
+        }
+        row.append(actionCell);
         historyRows.append(row);
       });
       historyCount += items.length;
       filterHistoryRows();
+    }
+
+    async function deleteHistoryItem(item, row, button) {
+      const label = item.full_name || item.document_number || 'CCCD này';
+      if (!window.confirm(`Xóa bản ghi CCCD của "${label}" khỏi Firebase và Cloudinary?`)) {
+        return;
+      }
+      button.disabled = true;
+      button.textContent = 'Đang xóa…';
+      try {
+        const response = await fetchWithTimeout('/api/history/delete', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
+          body: JSON.stringify({ record_id: item.record_id }),
+        }, 8000);
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'Không xóa được CCCD.');
+        row.remove();
+        historyCount = Math.max(0, historyCount - 1);
+        filterHistoryRows();
+      } catch (error) {
+        historyStatus.textContent = error.message || 'Không xóa được CCCD.';
+        button.disabled = false;
+        button.textContent = 'Xóa';
+      }
     }
 
     async function loadHistory(reset = false) {
@@ -1319,7 +1484,7 @@
       }
       if (state.data && ['done', 'verifying_face', 'opening_door', 'face_error', 'face_mismatch', 'face_matched', 'door_opened', 'door_closed'].includes(state.status)) showResult(state);
       else updateResultFaceSummary(state);
-      if (state.status === 'done' && historyLoaded && !historyContent.hidden) loadHistory(true);
+      if (state.status === 'done' && historyLoaded) loadHistory(true);
       if (state.status === 'idle') {
         result.style.display = 'none';
         emptyState.style.display = 'grid';
@@ -2103,6 +2268,13 @@
     historyRefresh.addEventListener('click', () => loadHistory(true));
     historyMore.addEventListener('click', () => loadHistory(false));
     historySearch.addEventListener('input', filterHistoryRows);
+    scanTabButton.addEventListener('click', () => setActiveTab('scan'));
+    manageTabButton.addEventListener('click', () => setActiveTab('manage'));
+    manageCloseDoorButton.addEventListener('click', closeDoorNow);
+    manageRefreshAllButton.addEventListener('click', () => {
+      loadFaceHistory(true);
+      loadHistory(true);
+    });
 
     document.getElementById('clearButton').addEventListener('click', async () => {
       closeFaceDialog();
@@ -2180,6 +2352,9 @@
       }
       if (!cccdSaved) {
         showTask(1);
+      }
+      if (window.location.hash === '#manage') {
+        setActiveTab('manage', { scroll: false });
       }
     }
 

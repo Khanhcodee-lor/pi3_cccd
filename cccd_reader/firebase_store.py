@@ -525,6 +525,52 @@ def _read_photo_from_document(data: dict, object_pattern: str) -> tuple[bytes, s
         return None
 
 
+def _delete_photo_from_document(data: dict, object_pattern: str) -> None:
+    cloudinary_id = data.get("cloudinary_public_id")
+    if isinstance(cloudinary_id, str) and cloudinary_id:
+        try:
+            _cloudinary_delete_photo(cloudinary_id, str(data.get("cloudinary_type") or "private"))
+        except Exception:
+            pass
+
+    object_name = data.get("photo_object")
+    if isinstance(object_name, str) and re.fullmatch(object_pattern, object_name):
+        try:
+            _storage_bucket().blob(object_name).delete()
+        except Exception:
+            pass
+
+
+def delete_cccd(record_id: str) -> bool:
+    """Xóa một bản ghi CCCD khỏi Firestore và xóa ảnh đính kèm (nếu có)."""
+    if not re.fullmatch(r"[0-9a-f]{64}", record_id):
+        raise ValueError("Mã CCCD không hợp lệ.")
+    client, _firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_COLLECTION", "cccd_cards")
+    document = client.collection(collection).document(record_id)
+    snapshot = document.get()
+    if not snapshot.exists:
+        return False
+    _delete_photo_from_document(snapshot.to_dict() or {}, rf"cccd_photos/{record_id}/[0-9a-f]{{32}}")
+    document.delete()
+    return True
+
+
+def delete_face_scan(scan_id: str) -> bool:
+    """Xóa một lần quét mặt khỏi Firestore và xóa ảnh camera đính kèm (nếu có)."""
+    if not re.fullmatch(r"[0-9a-f]{32}", scan_id):
+        raise ValueError("Mã lần quét mặt không hợp lệ.")
+    client, _firestore = _firestore_client()
+    collection = os.environ.get("FIRESTORE_FACE_HISTORY_COLLECTION", "cccd_face_scans")
+    document = client.collection(collection).document(scan_id)
+    snapshot = document.get()
+    if not snapshot.exists:
+        return False
+    _delete_photo_from_document(snapshot.to_dict() or {}, r"cccd_face_scans/[0-9a-f]{64}/[0-9a-f]{32}")
+    document.delete()
+    return True
+
+
 def save_cccd_photo(record_id: str, photo_path: Path) -> str:
     """Lưu ảnh DG2 lên Firestore (miễn phí), Cloudinary hoặc Cloud Storage."""
     if not re.fullmatch(r"[0-9a-f]{64}", record_id):
@@ -735,6 +781,7 @@ def list_cccd_page(cursor: str | None = None, page_size: int = 25) -> dict:
         updated_at = data.get("updated_at")
         records.append({
             **{name: data.get(name, "") for name in fields},
+            "record_id": snapshot.id,
             "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else None,
             "photo_id": snapshot.id if (
                 data.get("photo_bytes") or data.get("cloudinary_public_id") or data.get("photo_object")
