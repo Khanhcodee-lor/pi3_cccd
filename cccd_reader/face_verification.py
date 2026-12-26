@@ -11,6 +11,7 @@ DEFAULT_DETECTOR = PROJECT_ROOT / "models" / "face_detection_yunet_2023mar.onnx"
 DEFAULT_RECOGNIZER = PROJECT_ROOT / "models" / "face_recognition_sface_2021dec.onnx"
 _MODEL_LOCK = threading.Lock()
 _MODEL_CACHE = None
+_CARD_CACHE = None
 
 
 def _load_models():
@@ -75,7 +76,7 @@ def _decode_image(cv2, content: bytes, source: str):
 def _embedding(cv2, detector, recognizer, image, source: str):
     height, width = image.shape[:2]
     max_dim = max(width, height)
-    scale = 800.0 / max_dim if max_dim > 800 else 1.0
+    scale = 480.0 / max_dim if max_dim > 480 else 1.0
     detect_image = (
         cv2.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))), interpolation=cv2.INTER_AREA)
         if scale < 1.0
@@ -119,14 +120,15 @@ def compare_faces(card_photo: Path, camera_jpeg: bytes, threshold: float) -> tup
     return score, matched
 
 
-def compare_faces_with_details(
-    card_photo: Path, camera_jpeg: bytes, threshold: float
-) -> tuple[float, bool, dict[str, dict[str, object]]]:
-    """So khớp khuôn mặt và trả thêm khung, mốc để giao diện hiển thị."""
-    if not card_photo.is_file():
-        raise RuntimeError("Không còn ảnh chân dung từ CCCD để đối chiếu. Hãy quét lại thẻ.")
+def _card_embedding_cached(cv2, detector, recognizer, card_photo: Path):
+    global _CARD_CACHE
+    stat = card_photo.stat()
+    cache_key = (str(card_photo.resolve()), stat.st_mtime_ns, stat.st_size)
+    with _MODEL_LOCK:
+        cached = _CARD_CACHE
+    if cached is not None and cached[0] == cache_key:
+        return cached[1], cached[2]
 
-    cv2, detector, recognizer = _load_models()
     card_image = cv2.imread(str(card_photo), cv2.IMREAD_COLOR)
     if card_image is None:
         try:
@@ -138,10 +140,25 @@ def compare_faces_with_details(
             card_image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
         except Exception as exc:
             raise RuntimeError("Không giải mã được ảnh DG2 trên CCCD.") from exc
+
+    embedding, landmarks = _embedding(cv2, detector, recognizer, card_image, "ảnh CCCD")
+    with _MODEL_LOCK:
+        _CARD_CACHE = (cache_key, embedding, landmarks)
+    return embedding, landmarks
+
+
+def compare_faces_with_details(
+    card_photo: Path, camera_jpeg: bytes, threshold: float
+) -> tuple[float, bool, dict[str, dict[str, object]]]:
+    """So khớp khuôn mặt và trả thêm khung, mốc để giao diện hiển thị."""
+    if not card_photo.is_file():
+        raise RuntimeError("Không còn ảnh chân dung từ CCCD để đối chiếu. Hãy quét lại thẻ.")
+
+    cv2, detector, recognizer = _load_models()
     live_image = _decode_image(cv2, camera_jpeg, "camera")
 
-    card_embedding, card_landmarks = _embedding(
-        cv2, detector, recognizer, card_image, "ảnh CCCD"
+    card_embedding, card_landmarks = _card_embedding_cached(
+        cv2, detector, recognizer, card_photo
     )
     live_embedding, live_landmarks = _embedding(
         cv2, detector, recognizer, live_image, "camera"
